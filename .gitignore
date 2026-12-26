@@ -37,3 +37,12 @@
 !/reporting.py
 !/test_overview.py
 !/examples/overview.json
+!/history.py
+!/handoff.py
+!/dashboard.py
+!/local_inspect.py
+!/test_lifecycle.py
+!/docs/RELEASE.md
+!/examples/extended.json
+!/examples/before.json
+!/examples/after.json

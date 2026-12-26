@@ -5,6 +5,7 @@ from datetime import datetime
 from time import monotonic
 from urllib.parse import quote, urlencode
 
+from local_inspect import LocalGap, local_status
 from scan import get, now
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -18,7 +19,7 @@ META_FIELDS = {
     "security_status": "security_and_analysis:{secret_scanning:.security_and_analysis.secret_scanning.status,"
     "push_protection:.security_and_analysis.secret_scanning_push_protection.status}",
 }
-HEAD_CHECKS = {"ci", "paired_revision"}
+HEAD_CHECKS = {"ci", "paired_revision", "upstream_sync"}
 BRANCH_FIELDS = "{name,protected,sha:.commit.sha}"
 PULL_FIELDS = 'if type == "array" then map([.number,.base.repo.id,.state,.draft]) else null end'
 ISSUE_FIELDS = 'if type == "array" then map([.number,.state,has("pull_request")]) else null end'
@@ -26,6 +27,7 @@ WORKFLOW_FIELDS = '.workflows | if type == "array" then map({id,path,state}) els
 RUN_FIELDS = ('.workflow_runs | if type == "array" then map({workflow_id,head_sha,head_branch,status,conclusion}) '
               'else null end')
 RELEASE_FIELDS = 'if type == "array" then map([.id,.draft,.prerelease,.published_at]) else null end'
+COMPARE_FIELDS = "{status,ahead_by,behind_by,base_sha:.base_commit.sha}"
 DISCOVERY_FIELDS = 'if type == "array" then map({id,full_name}) else null end'
 API_CODES = {"ok": "API000", "timeout": "API001", "rate_limited": "API002", "denied": "AUTH002",
              "unauthenticated": "AUTH001"}
@@ -371,6 +373,24 @@ def paired_revision(reader, item, branch, core_branch):
     return "aligned" if link == core_branch[1] else "different"
 
 
+def upstream_sync(reader, core, base_branch, fork_branch):
+    """Compare exact heads after the caller validates both targets and their relationship."""
+    base_sha, fork_sha = base_branch[1], fork_branch[1]
+    require(valid_sha(base_sha) and valid_sha(fork_sha))
+    if base_sha == fork_sha:
+        return {"ahead": 0, "behind": 0}
+    compare = reader.get(f"{path_for(core)}/compare/{base_sha}...{fork_sha}?per_page=1&page=2",
+                         COMPARE_FIELDS, core["id"])
+    require(isinstance(compare, dict) and valid_sha(compare.get("base_sha")))
+    require(compare["base_sha"] == base_sha, "incomplete")
+    ahead, behind = compare.get("ahead_by"), compare.get("behind_by")
+    require(type(ahead) is int and ahead >= 0 and type(behind) is int and behind >= 0)
+    relation = {(True, False): "ahead",
+                (False, True): "behind", (True, True): "diverged"}
+    require((ahead or behind) and compare.get("status") == relation[bool(ahead), bool(behind)], "incomplete")
+    return {"ahead": ahead, "behind": behind}
+
+
 def value(result):
     return {"value": result}
 
@@ -382,7 +402,7 @@ def gap(reason):
 def perform(action):
     try:
         return value(action())
-    except Gap as error:
+    except (Gap, LocalGap) as error:
         return gap(str(error))
 
 
@@ -395,10 +415,13 @@ def collect(items, request=get, log=None):
     rows = {}
     core_ids = {item["pair"]["id"] for item in items.values()
                 if "paired_revision" in item["checks"] and "pin" not in item["pair"]}
+    core_ids.update(item["upstream"] for item in items.values() if "upstream_sync" in item["checks"])
     for alias, item in sorted(items.items()):
         checks = {cap: gap("blocked") for cap in sorted(set(item["checks"]) | {"metadata", "visibility"})}
         rows[alias] = {"id": alias, "observed_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "checks": checks}
         fields = ["id", "full_name", "visibility"]
+        if "upstream_sync" in checks:
+            fields.append("parent_id:.parent.id")
         fields.extend(field for cap, field in META_FIELDS.items() if cap in checks)
         if checks.keys() & (HEAD_CHECKS | {"branch_protection", "readme", "license"}) or alias in core_ids:
             fields.append("default_branch")
@@ -443,7 +466,16 @@ def collect(items, request=get, log=None):
             core_head = None if "pin" in item["pair"] else branch_for(core)
             return paired_revision(reader, item, branch_for(alias), core_head)
 
+        def fork_sync():
+            core = item["upstream"]
+            require(core in metadata, "blocked")
+            require(positive(meta.get("parent_id")) and meta["parent_id"] == items[core]["repo_id"],
+                    "upstream_mismatch")
+            return upstream_sync(reader, items[core], branch_for(core), branch_for(alias))
+
         actions = {
+            "local_git": lambda: local_status(item),
+            "upstream_sync": fork_sync,
             "activity": lambda: utc_stamp(meta.get("pushed_at")),
             "description": description,
             "readme": files.readme,
@@ -465,6 +497,8 @@ def collect(items, request=get, log=None):
                 checks[cap] = perform(actions[cap])
             if cap in HEAD_CHECKS and "value" in checks[cap] and alias in branches:
                 dependencies[(alias, cap)] = {alias}
+                if cap == "upstream_sync":
+                    dependencies[(alias, cap)].add(item["upstream"])
                 if cap == "paired_revision" and "pin" not in item["pair"]:
                     dependencies[(alias, cap)].add(item["pair"]["id"])
 
@@ -479,7 +513,12 @@ def collect(items, request=get, log=None):
     for alias in sorted(reader.detail_targets):
         item = items[alias]
         try:
-            fields = "{id,full_name,visibility,default_branch}" if alias in versioned else "{id,full_name,visibility}"
+            fields = "{id,full_name,visibility"
+            if alias in versioned:
+                fields += ",default_branch"
+            if (alias, "upstream_sync") in dependencies:
+                fields += ",parent_id:.parent.id"
+            fields += "}"
             meta = reader.get(path_for(item), fields, alias)
             verify_identity(meta, item)
             require(repository_visibility(meta) == item["expected_visibility"], "visibility_mismatch")
@@ -491,6 +530,8 @@ def collect(items, request=get, log=None):
             checks["metadata" if reason != "visibility_mismatch" else "visibility"] = gap(reason)
             continue
 
+        if (alias, "upstream_sync") in dependencies and meta.get("parent_id") != metadata[alias]["parent_id"]:
+            rows[alias]["checks"]["upstream_sync"] = gap("upstream_mismatch")
         if alias in versioned:
             try:
                 require(branch_name(meta) == branch_for(alias)[0], "head_changed")

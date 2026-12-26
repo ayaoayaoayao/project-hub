@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 
-from policy import CAPABILITIES, CORE
+from policy import CAPABILITIES, CORE, VERSION
 
 
 ATTENTION_ORDER = ("focus", "active", "stable", "reference")
@@ -23,6 +23,8 @@ CAPABILITY_LABELS = {
     "releases": "发布",
     "security_status": "安全设置",
     "paired_revision": "配对版本",
+    "local_git": "本地 Git",
+    "upstream_sync": "Fork 上游",
 }
 GAP_LABELS = {
     "missing": "缺少观测",
@@ -42,6 +44,9 @@ GAP_LABELS = {
     "rate_limited": "请求受限",
     "unauthenticated": "未认证",
     "not_found": "资源未找到",
+    "local_unavailable": "无法安全读取本地仓库",
+    "local_mismatch": "本地仓库与清单不匹配",
+    "upstream_mismatch": "上游与清单不匹配",
 }
 FINDING_LABELS = {
     "identity_mismatch": "身份不符",
@@ -63,12 +68,15 @@ FINDING_LABELS = {
     "secret_scanning_disabled": "密钥扫描未启用",
     "push_protection_disabled": "推送保护未启用",
     "paired_missing": "缺少配对版本",
+    "fork_behind": "Fork 落后于上游",
+    "local_changes": "本地有未提交变更",
+    "local_divergence": "本地分支与缓存的跟踪引用不同",
 }
 ACTION_LABELS = {
     "review": "复核",
     "test": "检查测试或工作流",
     "release": "检查发布",
-    "sync": "核对配对版本",
+    "sync": "核对同步状态",
     "document": "补充文档",
     "plan": "安排复核",
     "none": "未安排动作",
@@ -77,6 +85,8 @@ REASON_ACTIONS = {
     "ci_failed": "test",
     "ci_timed_out": "test",
     "pin_mismatch": "sync",
+    "fork_behind": "sync",
+    "local_divergence": "sync",
     "paired_different": "sync",
     "paired_missing": "sync",
     "review_due": "plan",
@@ -146,6 +156,8 @@ def _time_gap(row, reference):
 
 
 def _has_unknown(capability, value):
+    if capability == "local_git":
+        return value["tracking"] != "tracked"
     if capability == "ci":
         return any(workflow["status"] == "unknown" for workflow in value)
     if capability == "security_status":
@@ -227,6 +239,13 @@ def _finding_reasons(project, observations, gaps, reference):
         results["P2"].append("open_issues")
     if project.get("review_date") and date.fromisoformat(project["review_date"]) <= reference.date():
         results["P2"].append("review_due")
+    if observations.get("upstream_sync", {}).get("behind"):
+        results["P2"].append("fork_behind")
+    local = observations.get("local_git", {})
+    if local.get("dirty"):
+        results["P2"].append("local_changes")
+    if local.get("ahead") or local.get("behind"):
+        results["P2"].append("local_divergence")
     if paired == "different":
         results["P2"].append("paired_different")
 
@@ -270,7 +289,7 @@ def analyze(policy, rows, reference):
         for capability in CAPABILITIES
     }
     report = dict(
-        version="0.2",
+        version=VERSION,
         reference_at=reference.isoformat(timespec="seconds").replace("+00:00", "Z"),
         coverage=coverage,
         gaps={},
@@ -332,6 +351,14 @@ def _format_observation(capability, value):
         return f"密钥扫描 {STATUS_LABELS[value['secret_scanning']]}，推送保护 {STATUS_LABELS[value['push_protection']]}"
     if capability == "releases":
         return f"#{value['id']}（{value['published_at']}）" if value else "缺失"
+    if capability in {"local_git", "upstream_sync"}:
+        prefix = ""
+        if capability == "local_git":
+            prefix = "有变更，" if value["dirty"] else "干净，"
+            if value["tracking"] != "tracked":
+                return prefix + ("HEAD 分离" if value["tracking"] == "detached" else "无跟踪引用") + "，差距未知"
+            prefix += "相对缓存引用"
+        return prefix + f"领先 {value['ahead']}，落后 {value['behind']}"
     if capability == "branch_protection":
         return "已启用" if value else "未启用"
     if capability == "activity":
@@ -380,7 +407,7 @@ def _coverage_lines(summary):
 
 def _overview_lines(summary):
     lines = [
-        "| 项目 | 关注度 / 阶段 | 活动 / 采集 | CI / 配对 | 安全 | PR / Issue |",
+        "| 项目 | 关注度 / 阶段 | 活动 / 采集 | CI / 同步 | 安全 | PR / Issue |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     details = []
@@ -395,7 +422,7 @@ def _overview_lines(summary):
             activity = f"{activity} · {observed}" if activity != "—" else observed
         cells = [f"`{alias}`", f"{attention} / {stage}", activity]
         cells.extend(_overview_cell(project, gaps, caps) for caps in (
-            ("ci", "paired_revision"), ("visibility", "branch_protection", "security_status"), ("pull_requests", "issues"),
+            ("ci", "paired_revision", "upstream_sync", "local_git"), ("visibility", "branch_protection", "security_status"), ("pull_requests", "issues"),
         ))
         lines.append("| " + " | ".join(cells) + " |")
 

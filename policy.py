@@ -1,9 +1,11 @@
-"""Resolve the 0.2 allowlist before issuing any GitHub request."""
+"""Resolve the allowlist before issuing any GitHub request."""
 from datetime import date
+from pathlib import Path
 
 from review import ROOT, index, read
 
-VERSION = "0.2"
+VERSION = "0.3"
+EXTENSIONS = {"local_git", "upstream_sync"}
 DEFS = read(ROOT / "overview.schema.json")["$defs"]
 CAPABILITIES = tuple(DEFS["checks"]["items"]["enum"])
 REQUIRED = {"metadata", "visibility"}
@@ -39,6 +41,18 @@ def resolve(config):
         if disable & (enable | REQUIRED):
             raise ValueError("conflicting checks")
         checks = (PROFILES[profile] | enable) - disable
+        if config["version"] == "0.2" and (enable | disable) & EXTENSIONS:
+            raise ValueError("extended checks require 0.3")
+        if ("local_git" in checks) != ("local_path" in target):
+            raise ValueError("missing or unused local path")
+        if "local_path" in target and (not Path(target["local_path"]).is_absolute()
+                                       or "\0" in target["local_path"]):
+            raise ValueError("invalid local path")
+        if ("upstream_sync" in checks) != ("upstream" in target):
+            raise ValueError("missing or unused upstream")
+        if "upstream" in target and (profile != "fork" or target["upstream"] not in items
+                                     or target["upstream"] == alias):
+            raise ValueError("invalid upstream")
         if "review_date" in target:
             date.fromisoformat(target["review_date"])
         workflows = target.get("expected_workflows", [])

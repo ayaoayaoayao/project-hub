@@ -1,14 +1,15 @@
-"""Portable 0.2 evidence. Validate saved and untrusted replay input alike."""
+"""Portable evidence. Validate saved and untrusted replay input alike."""
 from datetime import date
 
 from jsonschema import Draft202012Validator
 
-from policy import CAPABILITIES, DEFS, REQUIRED, VERSION
+from policy import CAPABILITIES, DEFS, EXTENSIONS, REQUIRED, VERSION
 from review import utc
 
 GAP_REASONS = (
     "identity_mismatch", "visibility_mismatch", "blocked", "unavailable", "denied",
     "timeout", "request_failed", "invalid_response", "incomplete", "head_changed",
+    "local_unavailable", "local_mismatch", "upstream_mismatch",
     "empty_repository", "rate_limited", "unauthenticated", "not_found",
 )
 STATES = ("enabled", "disabled", "unknown", "unsupported", "denied")
@@ -26,7 +27,15 @@ def array(schema):
     return {"type": "array", "items": schema}
 
 
+COUNT = {"type": "integer", "minimum": 0}
+COUNTS = {"ahead": COUNT, "behind": COUNT}
 VALUES = {
+    "upstream_sync": record(COUNTS),
+    "local_git": {"oneOf": [
+        record({**COUNTS, "dirty": {"type": "boolean"}, "tracking": {"const": "tracked"}}),
+        record({"ahead": {"type": "null"}, "behind": {"type": "null"},
+                "dirty": {"type": "boolean"}, "tracking": {"enum": ["untracked", "detached"]}}),
+    ]},
     "metadata": {"const": True},
     "visibility": DEFS["visibility"],
     "activity": STAMP,
@@ -50,7 +59,7 @@ FIELDS = dict(id=DEFS["alias"], profile=DEFS["profile"], checks=DEFS["checks"],
 POLICY = record({**FIELDS, "review_date": DEFS["date"]}, list(FIELDS))
 ROW = record(dict(id=DEFS["alias"], observed_at=STAMP, checks=record(CHECKS, [])))
 VALIDATOR = Draft202012Validator(record({
-    "version": {"const": VERSION}, "reference_at": STAMP,
+    "version": {"enum": ["0.2", VERSION]}, "reference_at": STAMP,
     "policy": {"minItems": 1, **array(POLICY)}, "rows": array(ROW),
 }))
 
@@ -63,6 +72,10 @@ def validate(data):
         key = item["id"]
         if key in scope or not REQUIRED.issubset(item["checks"]):
             raise ValueError("invalid scope")
+        if data["version"] == "0.2" and EXTENSIONS.intersection(item["checks"]):
+            raise ValueError("extended checks require 0.3")
+        if "upstream_sync" in item["checks"] and item["profile"] != "fork":
+            raise ValueError("invalid fork policy")
         if any(type(n) is not int for n in item["fixtures"]):
             raise ValueError("invalid fixture")
         if "review_date" in item:
@@ -79,6 +92,10 @@ def validate(data):
         checks = row["checks"]
         if checks.keys() - set(scope[key]["checks"]):
             raise ValueError("observation outside scope")
+        for cap in EXTENSIONS:
+            values = checks.get(cap, {}).get("value", {})
+            if any(v is not None and type(v) is not int for k, v in values.items() if k in COUNTS):
+                raise ValueError("invalid commit count")
         activity = checks.get("activity", {}).get("value")
         if activity:
             utc(activity)
