@@ -11,6 +11,7 @@ import dashboard
 import github_checks
 import handoff
 import history
+import personal
 import reporting
 from diagnostics import APP_VERSION, Diagnostics, outside_project, private_file
 from evidence import validate
@@ -32,7 +33,7 @@ def arguments(argv):
     for command, help_text in (("scan", "按清单巡检"), ("replay", "离线重放证据"),
                                ("diff", "离线比较两份证据"), ("handoff", "生成只读交接摘要"),
                                ("discover", "仅比对可见仓库，不改清单")):
-        sub = commands.add_parser(command, help=help_text)
+        sub = commands.add_parser(command, help=help_text, allow_abbrev=False)
         source = {"scan": "TARGETS", "discover": "TARGETS", "diff": "PREVIOUS"}.get(command, "EVIDENCE")
         sub.add_argument("source", type=Path, metavar=source)
         if command == "diff":
@@ -50,6 +51,8 @@ def arguments(argv):
         if command != "discover":
             sub.add_argument("--strict", action="store_true", help="任一覆盖缺口均返回 2")
         if command == "scan":
+            sub.add_argument("--personal", action="store_true", help="本次报告显示真实仓库、标题和直达链接")
+            sub.add_argument("--save-handoff", type=Path, help="按本次报告的隐私模式另存 Markdown 交接")
             sub.add_argument("--save-evidence", type=Path, help="新建可离线重放的证据文件")
         if command in ("replay", "handoff"):
             sub.add_argument("--at", help="指定 UTC 基准，重放默认使用采集基准，交接默认使用当前时间")
@@ -73,17 +76,21 @@ def format_report(data, args):
     return renderer(data)
 
 
+def save_text(path, content, log):
+    try:
+        with private_file(path) as stream:
+            stream.write(content)
+    except (ValueError, OSError, RuntimeError):
+        log("ERROR", "report_save_failed", code="DATA002")
+        log.failed = True
+
+
 def emit(data, args, log):
     content = format_report(data, args).rstrip() + "\n"
     if not args.output:
         sys.stdout.write(content)
         return
-    try:
-        with private_file(args.output) as stream:
-            stream.write(content)
-    except (ValueError, OSError, RuntimeError):
-        log("ERROR", "report_save_failed", code="DATA002")
-        log.failed = True
+    save_text(args.output, content, log)
 
 
 def summarize(packet, at=None):
@@ -100,7 +107,8 @@ def execute(args, log):
             result = github_checks.discover(items)
             emit(result, args, log)
             return 2 if result["gap"] else 0
-        rows = github_checks.collect(items, log=log)
+        details = {} if args.personal else None
+        rows = github_checks.collect(items, log=log, personal=details)
         packet = dict(version=VERSION, policy=snapshot_policy(items), rows=rows,
                       reference_at=now().strftime("%Y-%m-%dT%H:%M:%SZ"))
 
@@ -109,7 +117,11 @@ def execute(args, log):
         at = utc(args.at)
     summary = summarize(packet, at)
     summaries = [summary]
-    if args.command == "diff":
+    if args.command == "scan":
+        result = personal.enrich(summary, items, details) if args.personal else summary
+        if args.save_handoff:
+            save_text(args.save_handoff, handoff.markdown(handoff.build(result)), log)
+    elif args.command == "diff":
         current = summarize(read(outside_project(args.current)))
         summaries.append(current)
         result = history.compare(summary, current)
@@ -147,6 +159,16 @@ def log_findings(summary, log):
 
 def main(argv=None):
     args = arguments(argv)
+    if args.command == "scan":
+        # A personal report must never occupy a path designated for portable evidence.
+        outputs = (args.output, args.save_handoff, args.save_evidence, args.log_file)
+        try:
+            paths = [path.resolve() for path in outputs if path]
+            if len(set(paths)) != len(paths):
+                raise ValueError
+        except (OSError, ValueError, RuntimeError):
+            print("CFG001 输出路径无效或重复", file=sys.stderr)
+            return 1
     log = Diagnostics(args.level or "INFO", args.log_file)
     log("INFO", args.command + "_started")
     try:

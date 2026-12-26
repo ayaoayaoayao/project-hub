@@ -10,7 +10,7 @@ from uuid import uuid4
 from review import ROOT
 from scan import now
 
-APP_VERSION = "1.0.0-rc.1"
+APP_VERSION = "1.0.0-rc.2"
 
 
 def outside_project(path):

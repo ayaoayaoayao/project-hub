@@ -26,6 +26,12 @@ ISSUE_FIELDS = 'if type == "array" then map([.number,.state,has("pull_request")]
 WORKFLOW_FIELDS = '.workflows | if type == "array" then map({id,path,state}) else null end'
 RUN_FIELDS = ('.workflow_runs | if type == "array" then map({workflow_id,head_sha,head_branch,status,conclusion}) '
               'else null end')
+PERSONAL_PULL_FIELDS = 'if type == "array" then map([.number,.base.repo.id,.state,.draft,.title]) else null end'
+PERSONAL_ISSUE_FIELDS = ('if type == "array" then map([.number,.state,has("pull_request"),'
+                         '(if has("pull_request") then null else .title end)]) else null end')
+PERSONAL_WORKFLOW_FIELDS = '.workflows | if type == "array" then map({id,path,state,name}) else null end'
+PERSONAL_RUN_FIELDS = ('.workflow_runs | if type == "array" then '
+                       'map({workflow_id,head_sha,head_branch,status,conclusion,id}) else null end')
 RELEASE_FIELDS = 'if type == "array" then map([.id,.draft,.prerelease,.published_at]) else null end'
 COMPARE_FIELDS = "{status,ahead_by,behind_by,base_sha:.base_commit.sha}"
 DISCOVERY_FIELDS = 'if type == "array" then map({id,full_name}) else null end'
@@ -173,27 +179,33 @@ def head(reader, item, meta):
     return name, branch["sha"], branch.get("protected")
 
 
-def pull_requests(reader, item):
+def pull_requests(reader, item, titles=None):
+    fields, width = (PULL_FIELDS, 4) if titles is None else (PERSONAL_PULL_FIELDS, 5)
     rows = reader.pages(
         path_for(item) + "/pulls?state=open&sort=created&direction=asc",
-        PULL_FIELDS, lambda row: row_number(row, 4), item["id"])
+        fields, lambda row: row_number(row, width), item["id"])
     result = {"open": [], "draft": []}
-    for number, repo_id, state, draft in rows:
+    for number, repo_id, state, draft, *extra in rows:
         require(positive(repo_id) and repo_id == item["repo_id"] and state == "open"
                 and type(draft) is bool)
         result["draft" if draft else "open"].append(number)
+        if titles is not None and isinstance(extra[0], str):
+            titles[number] = extra[0]
     return {key: sorted(values) for key, values in result.items()}
 
 
-def issues(reader, item):
+def issues(reader, item, titles=None):
+    fields, width = (ISSUE_FIELDS, 3) if titles is None else (PERSONAL_ISSUE_FIELDS, 4)
     rows = reader.pages(
         path_for(item) + "/issues?state=open&sort=created&direction=asc",
-        ISSUE_FIELDS, lambda row: row_number(row, 3), item["id"])
+        fields, lambda row: row_number(row, width), item["id"])
     result = []
-    for number, state, is_pull in rows:
+    for number, state, is_pull, *extra in rows:
         require(state == "open" and type(is_pull) is bool)
         if not is_pull:
             result.append(number)
+            if titles is not None and isinstance(extra[0], str):
+                titles[number] = extra[0]
     return sorted(result)
 
 
@@ -277,12 +289,12 @@ def security(meta):
     return result
 
 
-def latest_run(reader, item, workflow_id, name, sha=None):
+def latest_run(reader, item, workflow_id, name, sha=None, *, include_id=False):
     params = {"branch": name, "per_page": 1}
     if sha is not None:
         params["head_sha"] = sha
     endpoint = f"{path_for(item)}/actions/workflows/{workflow_id}/runs?{urlencode(params)}"
-    rows = reader.get(endpoint, RUN_FIELDS, item["id"])
+    rows = reader.get(endpoint, PERSONAL_RUN_FIELDS if include_id else RUN_FIELDS, item["id"])
     require(isinstance(rows, list) and len(rows) <= 1)
     if not rows:
         return None
@@ -295,33 +307,37 @@ def latest_run(reader, item, workflow_id, name, sha=None):
     return run
 
 
-def workflow_status(reader, item, workflow, name, sha):
+def workflow_status(reader, item, workflow, name, sha, detail=None):
     state = workflow.get("state")
     require(isinstance(state, str))
     if state in {"disabled_fork", "disabled_inactivity", "disabled_manually", "deleted"}:
         return "disabled"
     if state != "active":
         return "unknown"
-    run = latest_run(reader, item, workflow["id"], name, sha)
+    run = latest_run(reader, item, workflow["id"], name, sha, include_id=detail is not None)
     if run is None:
         previous = latest_run(reader, item, workflow["id"], name)
         if previous is None:
             return "never"
         require(previous["head_sha"] != sha, "incomplete")
         return "stale"
+    status = "unknown"
     if run["status"] in {"queued", "in_progress", "requested", "waiting", "pending"}:
-        return "pending"
-    if run["status"] == "completed":
+        status = "pending"
+    elif run["status"] == "completed":
         conclusion = run["conclusion"]
         if conclusion in {"success", "failure", "cancelled", "skipped", "timed_out", "stale"}:
-            return conclusion
-        if conclusion in {"action_required", "startup_failure"}:
-            return "failure"
-    return "unknown"
+            status = conclusion
+        elif conclusion in {"action_required", "startup_failure"}:
+            status = "failure"
+    if detail is not None and status not in {"unknown", "stale"} and positive(run.get("id")):
+        detail["run_id"] = run["id"]
+    return status
 
 
-def ci(reader, item, get_branch):
-    workflows = list(reader.pages(path_for(item) + "/actions/workflows", WORKFLOW_FIELDS, object_id, item["id"]))
+def ci(reader, item, get_branch, details=None):
+    fields = WORKFLOW_FIELDS if details is None else PERSONAL_WORKFLOW_FIELDS
+    workflows = list(reader.pages(path_for(item) + "/actions/workflows", fields, object_id, item["id"]))
     expected = {workflow["path"]: workflow["kind"] for workflow in item["expected_workflows"]}
     seen = set()
     results = []
@@ -331,17 +347,36 @@ def ci(reader, item, get_branch):
         require(path not in seen, "incomplete")
         seen.add(path)
         kind = "deploy" if path.startswith("dynamic/pages/") else expected.get(path, "other")
+        detail = None
+        if details is not None:
+            label = workflow.get("name")
+            detail = {"name": label if isinstance(label, str) and label.strip() else path, "run_id": None}
         try:
             name, sha, _ = get_branch()
-            result = workflow_status(reader, item, workflow, name, sha)
+            result = workflow_status(reader, item, workflow, name, sha, detail)
         except Gap:
             # Preserve results for other workflows, but never claim full coverage.
             result = "unknown"
         results.append({"kind": kind, "status": result})
-    results.extend({"kind": expected[path], "status": "missing"} for path in expected.keys() - seen)
+        if detail is not None:
+            details.append({"kind": kind, "status": result, **detail})
+    for path in sorted(expected.keys() - seen):
+        result = {"kind": expected[path], "status": "missing"}
+        results.append(result)
+        if details is not None:
+            details.append({**result, "name": path, "run_id": None})
     if not results:
-        results.append({"kind": "other", "status": "missing"})
-    return sorted(results, key=lambda result: (result["kind"], result["status"]))
+        result = {"kind": "other", "status": "missing"}
+        results.append(result)
+        if details is not None:
+            details.append({**result, "name": "", "run_id": None})
+
+    def status_key(result):
+        return result["kind"], result["status"]
+
+    if details is not None:
+        details.sort(key=status_key)
+    return sorted(results, key=status_key)
 
 
 def gitlink(reader, item, commit_sha, path):
@@ -406,13 +441,14 @@ def perform(action):
         return gap(str(error))
 
 
-def collect(items, request=get, log=None):
-    """Collect only the capabilities enabled for each normalized target."""
+def collect(items, request=get, log=None, personal=None):
+    """Collect enabled capabilities and optionally populate an in-memory personal details dict."""
     reader = Reader(request, log)
     metadata = {}
     dependencies = {}
     branches = {}
     rows = {}
+    personal_candidates = {}
     core_ids = {item["pair"]["id"] for item in items.values()
                 if "paired_revision" in item["checks"] and "pin" not in item["pair"]}
     core_ids.update(item["upstream"] for item in items.values() if "upstream_sync" in item["checks"])
@@ -449,6 +485,9 @@ def collect(items, request=get, log=None):
         item = items[alias]
         checks = rows[alias]["checks"]
         files = Contents(reader, item, meta)
+        details = {"pull_requests": {}, "issues": {}, "ci": []} if personal is not None else {}
+        if details:
+            personal_candidates[alias] = details
 
         def description():
             desc = meta.get("description")
@@ -480,9 +519,9 @@ def collect(items, request=get, log=None):
             "description": description,
             "readme": files.readme,
             "license": files.license,
-            "pull_requests": lambda: pull_requests(reader, item),
-            "issues": lambda: issues(reader, item),
-            "ci": lambda: ci(reader, item, lambda: branch_for(alias)),
+            "pull_requests": lambda: pull_requests(reader, item, details.get("pull_requests")),
+            "issues": lambda: issues(reader, item, details.get("issues")),
+            "ci": lambda: ci(reader, item, lambda: branch_for(alias), details.get("ci")),
             "branch_protection": protection,
             "releases": lambda: releases(reader, item),
             "security_status": lambda: security(meta),
@@ -546,6 +585,12 @@ def collect(items, request=get, log=None):
             rows[alias]["checks"][cap] = gap(changes[alias])
         elif aliases & changes.keys():
             rows[alias]["checks"][cap] = gap("blocked")
+    if personal is not None:
+        for alias, details in personal_candidates.items():
+            checks = rows[alias]["checks"]
+            observed = {cap: detail for cap, detail in details.items() if "value" in checks.get(cap, {})}
+            if observed:
+                personal[alias] = observed
     return list(rows.values())
 
 

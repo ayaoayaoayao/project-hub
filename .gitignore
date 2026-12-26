@@ -46,3 +46,6 @@
 !/examples/extended.json
 !/examples/before.json
 !/examples/after.json
+!/personal.py
+!/test_personal.py
+!/examples/personal.json

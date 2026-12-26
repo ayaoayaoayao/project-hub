@@ -1,0 +1,12 @@
+{
+  "version": "0.4",
+  "scope": [
+    {
+      "id": "demo", "display_name": "示例工具箱",
+      "repo": "example/toolbox", "repo_id": 123,
+      "profile": "private-app", "expected_visibility": "private",
+      "attention": "focus", "stage": "development", "fixtures": [],
+      "expected_workflows": [{"path": ".github/workflows/check.yml", "kind": "test"}]
+    }
+  ]
+}

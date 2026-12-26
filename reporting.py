@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+import personal
 from policy import CAPABILITIES, CORE, VERSION
 
 
@@ -340,6 +341,8 @@ def _list_numbers(numbers):
 
 
 def _format_observation(capability, value):
+    if capability == "metadata":
+        return "已核对" if value else "未知"
     if capability == "pull_requests":
         return f"待复核 {_list_numbers(value['candidates'])}，草稿 {_list_numbers(value['drafts'])}"
     if capability == "issues":
@@ -420,12 +423,15 @@ def _overview_lines(summary):
         if project["observed_at"]:
             observed = f"采集 {project['observed_at']}"
             activity = f"{activity} · {observed}" if activity != "—" else observed
-        cells = [f"`{alias}`", f"{attention} / {stage}", activity]
+        cells = [personal.reference(project), f"{attention} / {stage}", activity]
         cells.extend(_overview_cell(project, gaps, caps) for caps in (
             ("ci", "paired_revision", "upstream_sync", "local_git"), ("visibility", "branch_protection", "security_status"), ("pull_requests", "issues"),
         ))
         lines.append("| " + " | ".join(cells) + " |")
 
+        links = personal.detail_lines(project, STATUS_LABELS, WORKFLOW_LABELS)
+        if links:
+            details.extend(["", "### " + personal.reference(project), "", *links, ""])
         current = project["observations"]
         if current.get("visibility") and current["visibility"] != project["expected_visibility"]:
             actual = STATUS_LABELS[current["visibility"]]
@@ -440,7 +446,8 @@ def _overview_lines(summary):
 
 
 def markdown(summary):
-    """Render the sanitized overview with coverage before project details."""
+    """Render an overview with coverage before project details."""
+    names = {p["id"]: personal.reference(p) for p in summary["projects"]}
     pr = summary["coverage"]["pull_requests"]
     if not pr["expected"]:
         label = "未启用 PR 检查"
@@ -456,12 +463,14 @@ def markdown(summary):
         f"基准时间 `{summary['reference_at']}` · {len(summary['projects'])} 个项目 · {label}",
         "", "## 覆盖与缺口", "",
     ]
+    if summary.get("view") == "personal":
+        lines[1:2] = ["", "> " + personal.NOTICE, ""]
     lines.extend(_coverage_lines(summary))
 
     lines.extend(("", "## 优先事项", ""))
     for finding in summary["findings"]:
         reasons = "、".join(FINDING_LABELS[reason] for reason in finding["reasons"])
-        lines.append(f"- **{finding['priority']}** `{finding['id']}` · {reasons}")
+        lines.append(f"- **{finding['priority']}** {names[finding['id']]} · {reasons}")
     if not summary["findings"]:
         lines.append("现有证据未触发优先事项。")
 
@@ -470,7 +479,7 @@ def markdown(summary):
 
     lines.extend(("", "## 下一步", ""))
     for item in summary["next_actions"]:
-        lines.append(f"- `{item['id']}` · {ACTION_LABELS[item['action']]}")
+        lines.append(f"- {names[item['id']]} · {ACTION_LABELS[item['action']]}")
     if not summary["next_actions"]:
         lines.append("未安排动作。")
 

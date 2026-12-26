@@ -1,5 +1,6 @@
 """Build a read-only handoff from sanitized overview evidence."""
 
+import personal
 from policy import CAPABILITIES
 from reporting import (
     ACTION_LABELS,
@@ -8,6 +9,7 @@ from reporting import (
     FINDING_LABELS,
     GAP_LABELS,
     STAGE_LABELS,
+    STATUS_LABELS,
     WORKFLOW_LABELS,
     _format_observation,
 )
@@ -52,6 +54,8 @@ def _project(project, summary, action, findings):
                   goals=[ACTION_GOALS[action]] if action in ACTION_GOALS else [], next_action=action,
                   verification_facts=list(_facts(project, gaps)), gaps=gaps,
                   not_applicable=project["not_applicable"], pending_decisions=findings)
+    if summary.get("view") == "personal" and "personal" in project:
+        result["personal"] = project["personal"]
     if "review_date" in project:
         result["review_date"] = project["review_date"]
     return result
@@ -85,10 +89,14 @@ def build(summary):
         decisions.setdefault(item["id"], []).extend(dict(priority=item["priority"], reason=reason)
                                                     for reason in item["reasons"])
     active = [project for project in summary["projects"] if project["attention"] in ACTIVE]
-    return dict(version="0.5", reference_at=summary["reference_at"], allowed_actions=list(ALLOWED_ACTIONS),
+    result = dict(version="0.5", reference_at=summary["reference_at"], allowed_actions=list(ALLOWED_ACTIONS),
                 limits=list(LIMITS), reuse_opportunities=_reuse_opportunities(summary["projects"], active),
                 projects=[_project(project, summary, actions.get(project["id"]), decisions.get(project["id"], []))
                           for project in active])
+    if summary.get("view") == "personal":
+        result.update(version="0.6", view="personal")
+        result["allowed_actions"][0] = "阅读并比较授权范围内的观测结果"
+    return result
 
 
 def _fact(fact):
@@ -105,9 +113,11 @@ def _fact(fact):
 def markdown(result):
     """Render handoff context suitable for a human or an AI reader."""
     lines = ["# 项目交接", "", f"基准时间 `{result['reference_at']}`", "", "## 活跃项目", ""]
+    if result.get("view") == "personal":
+        lines[1:2] = ["", "> " + personal.NOTICE, ""]
     for project in result["projects"]:
         attention, stage = ATTENTION_LABELS[project["attention"]], STAGE_LABELS[project["stage"]]
-        lines.extend((f"### `{project['id']}` · {attention} / {stage}", ""))
+        lines.extend((f"### {personal.reference(project)} · {attention} / {stage}", ""))
         for goal in project["goals"]:
             lines.append(f"- 目标 · {goal}")
         action = ACTION_LABELS.get(project["next_action"], "未安排动作")
@@ -120,6 +130,7 @@ def markdown(result):
         for observed_at, items in facts.items():
             time_label = f"`{observed_at}`" if observed_at else "时间未知"
             lines.append(f"- 观测 {time_label} · {' · '.join(items)}")
+        lines.extend(personal.detail_lines(project, STATUS_LABELS, WORKFLOW_LABELS))
         if project["gaps"]:
             gaps = (f"{CAPABILITY_LABELS.get(check, check)} {GAP_LABELS.get(gap, gap)}"
                     for check, gap in project["gaps"].items())

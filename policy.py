@@ -35,6 +35,10 @@ def resolve(config):
     for alias, target in items.items():
         if type(target["repo_id"]) is not int:
             raise ValueError("invalid id")
+        if "display_name" in target:
+            label = target["display_name"]
+            if not label.strip() or not label.isprintable():
+                raise ValueError("invalid display name")
         profile = target["profile"]
         enable = set(target.get("enable", []))
         disable = set(target.get("disable", []))

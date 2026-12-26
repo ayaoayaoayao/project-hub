@@ -2,9 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object", "additionalProperties": false, "required": ["version", "scope"],
   "properties": {
-    "version": {"enum": ["0.2", "0.3"]},
+    "version": {"enum": ["0.2", "0.3", "0.4"]},
     "scope": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/target"}}
   },
+  "if": {"properties": {"version": {"enum": ["0.2", "0.3"]}}},
+  "then": {"properties": {"scope": {"items": {"not": {"required": ["display_name"]}}}}},
   "$defs": {
     "alias": {"type":"string", "pattern":"^[a-z][a-z0-9_-]{0,39}$(?![\\s\\S])"},
     "visibility": {"enum":["public", "private"]},
@@ -39,6 +41,7 @@
       "required":["id","repo","repo_id","fixtures","profile","expected_visibility"],
       "properties":{
         "id":{"$ref":"#/$defs/alias"},
+        "display_name":{"type":"string","minLength":1,"maxLength":80},
         "repo":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/(?!\\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$(?![\\s\\S])"},
         "repo_id":{"type":"integer","minimum":1},
         "fixtures":{"$ref":"#/$defs/numbers"},
