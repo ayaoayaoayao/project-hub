@@ -1,0 +1,28 @@
+{
+  "version": "0.1",
+  "scope": [
+    {
+      "id": "alpha",
+      "fixtures": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "bravo",
+      "fixtures": []
+    },
+    {
+      "id": "charlie",
+      "fixtures": []
+    },
+    {
+      "id": "delta",
+      "fixtures": []
+    },
+    {
+      "id": "echo",
+      "fixtures": []
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "scope"
+  ],
+  "properties": {
+    "version": {
+      "const": "0.1",
+      "description": "格式版本，未知版本拒绝处理。"
+    },
+    "scope": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "fixtures",
+          "repo",
+          "repo_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "稳定的私有仓库别名。仓库更名时保持不变，禁止复用。",
+            "pattern": "^[a-z][a-z0-9_-]{0,39}$(?![\\s\\S])"
+          },
+          "fixtures": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "该仓库内的 GitHub PR 编号，正整数。"
+            },
+            "description": "确认用于演练的 PR 编号，仅影响本次清单。未经确认填空数组。"
+          },
+          "repo": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/(?!\\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$(?![\\s\\S])",
+            "description": "GitHub 所有者/仓库，精确匹配，禁止 URL。"
+          },
+          "repo_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "GitHub REST 仓库数字 ID，和全名同时验证。"
+          }
+        }
+      },
+      "description": "本轮明确纳入的仓库，每个别名仅一次。",
+      "minItems": 1
+    }
+  }
+}

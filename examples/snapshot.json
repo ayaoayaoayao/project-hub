@@ -1,0 +1,34 @@
+{
+  "version": "0.1",
+  "rows": [
+    {
+      "id": "alpha",
+      "observed_at": "2026-01-03T09:00:00Z",
+      "result": "complete",
+      "open_prs": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "bravo",
+      "observed_at": "2026-01-03T09:00:00Z",
+      "result": "complete",
+      "open_prs": [
+        7
+      ]
+    },
+    {
+      "id": "charlie",
+      "observed_at": "2026-01-03T09:00:00Z",
+      "result": "denied",
+      "open_prs": []
+    },
+    {
+      "id": "delta",
+      "observed_at": "2026-01-01T09:00:00Z",
+      "result": "complete",
+      "open_prs": []
+    }
+  ]
+}
