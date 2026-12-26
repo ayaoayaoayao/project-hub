@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false, "required": ["version", "scope"],
+  "properties": {
+    "version": {"enum": ["0.2", "0.3"]},
+    "scope": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/target"}}
+  },
+  "$defs": {
+    "alias": {"type":"string", "pattern":"^[a-z][a-z0-9_-]{0,39}$(?![\\s\\S])"},
+    "visibility": {"enum":["public", "private"]},
+    "numbers": {"type":"array", "uniqueItems":true, "items":{"type":"integer", "minimum":1}},
+    "profile": {"enum":["open-source","private-app","knowledge-base","private-backup","paired-core","paired-private","sandbox","fork","public-resource"]},
+    "attention": {"enum":["focus","active","stable","reference"]},
+    "stage": {"enum":["idea","planning","development","verification","released","maintenance","paused","archived","unspecified"]},
+    "date": {"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$(?![\\s\\S])"},
+    "action": {"enum":["review","test","release","sync","document","plan","none"]},
+    "checks": {
+      "type":"array", "uniqueItems":true,
+      "items":{"enum":["metadata","visibility","activity","description","readme","license","pull_requests","issues","ci","releases","security_status","branch_protection","paired_revision","local_git","upstream_sync"]}
+    },
+    "kind": {"enum":["test","build","security","sanitization","compatibility","deploy","other"]},
+    "workflow": {
+      "type":"object", "additionalProperties":false, "required":["path","kind"],
+      "properties":{
+        "path":{"type":"string","pattern":"^\\.github/workflows/[a-zA-Z0-9_.-]+\\.ya?ml$(?![\\s\\S])"},
+        "kind":{"$ref":"#/$defs/kind"}
+      }
+    },
+    "pair": {
+      "type":"object", "additionalProperties":false, "required":["id","path"],
+      "properties":{
+        "id":{"$ref":"#/$defs/alias"},
+        "path":{"type":"string","maxLength":240,"pattern":"^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$(?![\\s\\S])"},
+        "pin":{"type":"string","pattern":"^[0-9a-f]{40}$(?![\\s\\S])"}
+      }
+    },
+    "target": {
+      "type":"object","additionalProperties":false,
+      "required":["id","repo","repo_id","fixtures","profile","expected_visibility"],
+      "properties":{
+        "id":{"$ref":"#/$defs/alias"},
+        "repo":{"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/(?!\\.{1,2}$)[a-zA-Z0-9_.-]{1,100}$(?![\\s\\S])"},
+        "repo_id":{"type":"integer","minimum":1},
+        "fixtures":{"$ref":"#/$defs/numbers"},
+        "profile":{"$ref":"#/$defs/profile"},
+        "expected_visibility":{"$ref":"#/$defs/visibility"},
+        "enable":{"$ref":"#/$defs/checks"},
+        "disable":{"$ref":"#/$defs/checks"},
+        "attention":{"$ref":"#/$defs/attention"},
+        "stage":{"$ref":"#/$defs/stage"},
+        "review_date":{"$ref":"#/$defs/date"},
+        "next_action":{"$ref":"#/$defs/action"},
+        "expected_workflows":{"type":"array","items":{"$ref":"#/$defs/workflow"}},
+        "local_path":{"type":"string","minLength":1},
+        "upstream":{"$ref":"#/$defs/alias"},
+        "pair":{"$ref":"#/$defs/pair"}
+      }
+    }
+  }
+}

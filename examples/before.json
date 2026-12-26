@@ -1,0 +1,23 @@
+{
+  "version": "0.2",
+  "reference_at": "2026-01-01T09:00:00Z",
+  "policy": [
+    {
+      "id": "demo", "profile": "private-app", "expected_visibility": "private",
+      "attention": "focus", "stage": "development", "action": "none", "fixtures": [],
+      "checks": ["metadata", "visibility", "pull_requests", "issues", "ci", "security_status"]
+    }
+  ],
+  "rows": [
+    {
+      "id": "demo", "observed_at": "2026-01-01T08:59:00Z",
+      "checks": {
+        "metadata": {"value": true}, "visibility": {"value": "private"},
+        "pull_requests": {"value": {"open": [4], "draft": [6]}},
+        "issues": {"value": [5]},
+        "ci": {"value": [{"kind": "test", "status": "success"}]},
+        "security_status": {"value": {"secret_scanning": "enabled", "push_protection": "enabled"}}
+      }
+    }
+  ]
+}
