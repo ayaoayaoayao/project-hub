@@ -1,4 +1,75 @@
-# Project Hub 0.2.0 · 跨仓库 PR 只读巡检
+# Project Hub · 只读项目总览
+
+本地运行，用项目别名和编号列出待核对事项、工程检查结果及未能覆盖的范围。0.3.0 开发版保留原有 PR 工具，新增 0.2 总览契约。无后台任务、模型调用或自动上传。首次使用请先读 [隐私说明](SECURITY.md)。
+
+## 开始使用
+
+需要 Python 3.10+、`jsonschema>=4.18,<5` 和已授权的 GitHub CLI。在线请求使用 `gh api --hostname github.com --method GET`。请使用可信的本机环境。网页或 AI 连接器能看到私有仓库，不能保证本机 gh 也有对应权限。
+
+1. 在虚拟环境中运行 `python -m pip install -r requirements.txt`。
+2. 将 [虚构配置](examples/overview.json) 复制到仓库之外的私有目录，如 `~/.config/project-hub/overview.json`。替换全部示例对象。每个项目的 `repo` 和 `repo_id` 必须来自同一 GitHub 仓库响应的 `full_name` 和 `id`。自行确认期望可见性。别名应稳定且不包含敏感内容。
+3. 在项目目录内按需执行以下命令。读取清单和证据、保存文件均拒绝工作树内的路径。
+
+```sh
+private="$HOME/.config/project-hub"
+python -B overview.py scan "$private/overview.json"
+python -B overview.py scan "$private/overview.json" --format json --save-evidence "$private/run-01.json"
+python -B overview.py replay "$private/run-01.json"
+python -B overview.py replay "$private/run-01.json" --at 2026-12-27T08:00:00Z --strict
+python -B overview.py discover "$private/overview.json"
+```
+
+只需看同一轮不同格式时，用 `replay` 切换格式。它不联网，默认使用证据中的 UTC 基准，复现当时的判断。用 `--at` 另行指定判断时间，未来观测和超过 24 小时的观测都计为缺口。重放不能反映之后的远端变化。证据包含已解析的检查范围、别名、状态和编号，不含真实仓库名、子模块路径、工作流路径、代码、PR 标题或正文。请妥善保管。
+
+**仅在需要比对范围时使用 `discover`**。它独立枚举当前账号能看到的仓库（包括协作仓库和组织），只列出清单外数字 ID、名称变化及本轮不可见的别名。访问失败时不能推断已删除。不会自动加入、移除或修改清单。
+
+## 如何读结果
+
+先看覆盖与缺口。各维度只统计启用且适用的目标。JSON 的 `coverage` 同时记录 `expected`、`covered`、`disabled` 和 `not_applicable`。Markdown 省略无适用目标的维度。横线表示该项未检查，未知表示无法确认。缺页、重复编号或截断都不能解释为零。列表每页 100 条，连续 100 个满页视为不完整。跨页采集不保证原子性。
+
+- `findings` 按 P0 身份或可见性异常、P1 工作流失败或固定版本不符、P2 待核对事项、P3 完善建议排序。问题与 `gaps` 分开。
+- `projects` 里按项目列出观测。普通 PR、草稿、演练分别见 `candidates`、`drafts`、`fixtures`。Issue 排除带 `pull_request` 标记的记录。关闭 Issue 的仓库不参与该项覆盖计算。
+- 安全字段不可见时报告未知。默认分支的 protected 标志不代表已经核实了具体规则。最近推送时间不能证明本地文件已备份。
+- 默认分支工作流按当前提交核对。旧成功、无可见运行、取消、已禁用、未配置与失败分开表示。用途根据显式配置分类，动态 Pages 工作流归部署，其余未指定用途归其他。通用工作流成功不能证明某项测试已通过。
+- README 和许可证文件存在性检查只查看根目录文件名，配合 GitHub 返回的 SPDX 识别结果。目录截断时无法确认的缺失将列为缺口。检查结果不构成法律意见。
+- Release 只取已发布且非预发布的最新记录，展示数字 ID 和时间。配对检查仅读取指定路径的 gitlink 和双方所需提交、树元数据，不下载子模块。提交不同需人工核对。
+
+| 总览退出码 | 含义 |
+| --- | --- |
+| 0 | 核心检查已覆盖，仍可能有辅助缺口或已确认的风险 |
+| 1 | 参数、配置、证据、运行或指定文件保存失败 |
+| 2 | 仓库身份、可见性、已启用的 PR 或 Issue 有缺口，或发现模式枚举不完整 |
+
+`scan` 和 `replay` 可加 `--strict`，任一适用维度存在缺口即返回 2。只为主动保存的诊断或证据文件使用新路径，独占创建，POSIX 权限至多 0600。保存失败时仍保留可生成的报告。不要将退出码 0 解释为项目健康或可合并。
+
+## 清单规则与迁移
+
+保留原有 0.1 清单供旧命令使用。另存一份作为总览清单，将版本改为 `"0.2"`，为每行增加 `profile` 和 `expected_visibility`（private 或 public）。保留 `id`、`repo`、`repo_id`、`fixtures`。确认检查范围后再扫描。完整枚举见 [配置规范](overview.schema.json)。
+
+| 模板 | 默认检查 |
+| --- | --- |
+| knowledge-base、private-backup、fork | 身份、可见性、最近推送和可见的安全开关 |
+| sandbox | 基础项及 PR、Issue |
+| private-app | sandbox 的检查及简介、根目录 README、CI 和主分支保护标识 |
+| open-source、paired-core | private-app 的检查及许可证 |
+| paired-private | private-app 的检查及配对版本 |
+| public-resource | sandbox 的检查及简介、根目录 README、许可证 |
+
+- 使用 `enable`、`disable` 对单个目标调整。身份和可见性必须保留，冲突和未知项一律拒绝。未启用的能力不会额外请求相应端点。仓库身份或可见性不匹配会阻断后续采集。
+- 仅在需要时启用 `releases`。工作流分类示例见虚构清单的 `expected_workflows`。配置工作流时需同时启用 `ci`。
+- `paired-private` 须指定 `"pair":{"id":"core","path":".core"}`，其中 core 是同一清单里 paired-core 的别名。可添加 `pin` 指定预期的完整 40 位小写提交 SHA。固定值优先，仅比较指定路径。
+- 关注层级 `attention` 默认 active，阶段 `stage` 默认 unspecified。可设置 UTC 复查日 `review_date`（YYYY-MM-DD）。`next_action` 使用受控代码 review、test、release、sync、document、plan 或 none，不保存私人备注。未指定动作时按已确认事项或核心缺口提供建议。阶段由用户维护。
+- GitHub 凭据只授予实际启用的读取范围，如 Metadata、Contents、Pull requests、Issues、Actions。安全字段缺失不要求扩大权限。请求限流后停止本轮后续远端请求。404 单独记录为不可确认。
+
+## 诊断与交接
+
+默认只在 stderr 提供运行摘要。可选 `--quiet`、`--verbose` 或 `--log-level DEBUG`，三者互斥。指定 `--log-file "$private/debug-01.jsonl"` 才写 JSONL。诊断按运行编号关联，不包含原始响应或异常文本。CFG 表示输入，AUTH 表示认证或权限，API 表示请求，REPO 表示身份和可见性，CI 和 SYNC 表示工作流及版本异常，DATA 和 LOG 表示证据及日志异常。CI 不使用私人清单或令牌。
+
+[项目状态](docs/STATUS.md) · [变更记录](CHANGELOG.md) · [架构决策](docs/decisions/) · [开发规范](AGENTS.md)
+
+---
+
+# 旧版 PR 专用工具（数据契约 0.1）
 
 把待核对的开放 PR、确认过的演练 PR、未能覆盖的仓库分开列出。无后台任务，无模型调用。数据契约仍是 0.1，在线采集另外使用 targets.schema.json。采用 MIT 许可，当前按个人时间维护，暂不承诺固定响应时限。
 

@@ -34,7 +34,6 @@
 !/evidence.py
 !/overview.py
 !/github_checks.py
-!/ci_checks.py
 !/reporting.py
 !/test_overview.py
 !/examples/overview.json

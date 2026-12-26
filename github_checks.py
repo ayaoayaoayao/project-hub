@@ -1,0 +1,516 @@
+"""Read-only GitHub observations for the overview."""
+import re
+import subprocess
+from datetime import datetime
+from time import monotonic
+from urllib.parse import quote, urlencode
+
+from scan import get, now
+
+SHA = re.compile(r"[0-9a-f]{40}")
+UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+HTTP_STATUS = re.compile(r"\(HTTP ([1-5][0-9]{2})\)(?:\s|$)")
+META_FIELDS = {
+    "activity": "pushed_at",
+    "description": "description",
+    "license": "spdx_id:.license.spdx_id",
+    "issues": "has_issues",
+    "security_status": "security_and_analysis:{secret_scanning:.security_and_analysis.secret_scanning.status,"
+    "push_protection:.security_and_analysis.secret_scanning_push_protection.status}",
+}
+HEAD_CHECKS = {"ci", "paired_revision"}
+BRANCH_FIELDS = "{name,protected,sha:.commit.sha}"
+PULL_FIELDS = 'if type == "array" then map([.number,.base.repo.id,.state,.draft]) else null end'
+ISSUE_FIELDS = 'if type == "array" then map([.number,.state,has("pull_request")]) else null end'
+WORKFLOW_FIELDS = '.workflows | if type == "array" then map({id,path,state}) else null end'
+RUN_FIELDS = ('.workflow_runs | if type == "array" then map({workflow_id,head_sha,head_branch,status,conclusion}) '
+              'else null end')
+RELEASE_FIELDS = 'if type == "array" then map([.id,.draft,.prerelease,.published_at]) else null end'
+DISCOVERY_FIELDS = 'if type == "array" then map({id,full_name}) else null end'
+API_CODES = {"ok": "API000", "timeout": "API001", "rate_limited": "API002", "denied": "AUTH002",
+             "unauthenticated": "AUTH001"}
+
+
+class Gap(Exception):
+    """An observation could not be completed."""
+
+
+def require(condition, reason="invalid_response"):
+    if not condition:
+        raise Gap(reason)
+
+
+def positive(value):
+    return type(value) is int and value > 0
+
+
+def valid_sha(value):
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+
+def utc_stamp(value):
+    require(isinstance(value, str) and UTC.fullmatch(value))
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        raise Gap("invalid_response") from None
+    return value
+
+
+def api_gap(error):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "timeout"
+    if isinstance(error, subprocess.CalledProcessError):
+        message = error.stderr
+        if isinstance(message, bytes):
+            message = message.decode(errors="replace")
+        if isinstance(message, str):
+            match = HTTP_STATUS.search(message)
+            status = match[1] if match else None
+            if status == "429" or status == "403" and "rate limit" in message.lower():
+                return "rate_limited"
+            if status == "401":
+                return "unauthenticated"
+            if status == "403":
+                return "denied"
+            if status == "404":
+                return "unavailable"
+            if status == "409" and "repository is empty" in message.lower():
+                return "empty_repository"
+    if isinstance(error, ValueError):
+        return "invalid_response"
+    return "request_failed"
+
+
+class Reader:
+    def __init__(self, request, log=None):
+        self.request = request
+        self.log = log
+        self.limited = False
+
+    def get(self, endpoint, fields, alias=None, page=None):
+        if self.limited:
+            raise Gap("rate_limited")
+        start = monotonic()
+        code = "ok"
+        try:
+            return self.request(endpoint, fields)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            code = api_gap(error)
+            self.limited = code == "rate_limited"
+            raise Gap(code) from None
+        finally:
+            if self.log is not None:
+                details = {"code": API_CODES.get(code, "API003"),
+                           "duration_ms": round((monotonic() - start) * 1000)}
+                if alias is not None:
+                    details["alias"] = alias
+                if page is not None:
+                    details["page"] = page
+                self.log("DEBUG" if code == "ok" else "WARNING", "github_request", **details)
+
+    def pages(self, endpoint, fields, key, alias=None):
+        seen = set()
+        separator = "&" if "?" in endpoint else "?"
+        for page in range(1, 101):
+            rows = self.get(f"{endpoint}{separator}per_page=100&page={page}", fields, alias, page)
+            require(isinstance(rows, list) and len(rows) <= 100)
+            for row in rows:
+                ident = key(row)
+                require(ident not in seen, "incomplete")
+                seen.add(ident)
+                yield row
+            if len(rows) < 100:
+                return
+        raise Gap("incomplete")
+
+
+def row_number(row, width):
+    require(isinstance(row, list) and len(row) == width and positive(row[0]))
+    return row[0]
+
+
+def object_id(row):
+    require(isinstance(row, dict) and positive(row.get("id")))
+    return row["id"]
+
+
+def path_for(item):
+    return "repos/" + item["repo"]
+
+
+def verify_identity(meta, item):
+    ident = object_id(meta)
+    require(isinstance(meta.get("full_name"), str))
+    require(ident == item["repo_id"] and meta["full_name"] == item["repo"], "identity_mismatch")
+
+
+def repository_visibility(meta):
+    visibility = meta.get("visibility")
+    require(isinstance(visibility, str) and visibility in {"public", "private"})
+    return visibility
+
+
+def branch_name(meta):
+    name = meta.get("default_branch")
+    require(isinstance(name, str) and bool(name) and all(
+        part and part not in {".", ".."} for part in name.split("/")))
+    return name
+
+
+def head(reader, item, meta):
+    name = branch_name(meta)
+    endpoint = f"{path_for(item)}/branches/{quote(name, safe='')}"
+    branch = reader.get(endpoint, BRANCH_FIELDS, item["id"])
+    require(isinstance(branch, dict) and branch.get("name") == name)
+    require(valid_sha(branch.get("sha")))
+    return name, branch["sha"], branch.get("protected")
+
+
+def pull_requests(reader, item):
+    rows = reader.pages(
+        path_for(item) + "/pulls?state=open&sort=created&direction=asc",
+        PULL_FIELDS, lambda row: row_number(row, 4), item["id"])
+    result = {"open": [], "draft": []}
+    for number, repo_id, state, draft in rows:
+        require(positive(repo_id) and repo_id == item["repo_id"] and state == "open"
+                and type(draft) is bool)
+        result["draft" if draft else "open"].append(number)
+    return {key: sorted(values) for key, values in result.items()}
+
+
+def issues(reader, item):
+    rows = reader.pages(
+        path_for(item) + "/issues?state=open&sort=created&direction=asc",
+        ISSUE_FIELDS, lambda row: row_number(row, 3), item["id"])
+    result = []
+    for number, state, is_pull in rows:
+        require(state == "open" and type(is_pull) is bool)
+        if not is_pull:
+            result.append(number)
+    return sorted(result)
+
+
+class Contents:
+    """Inspect only a root directory listing. Never fetch a file or its body."""
+    def __init__(self, reader, item, meta):
+        self.reader = reader
+        self.item = item
+        self.meta = meta
+        self.listing = None
+
+    def root_files(self):
+        fields = ('if type == "array" then {count:length, files:'
+                  '[.[] | select(.type == "file") | .name]} else null end')
+        data = self.reader.get(path_for(self.item) + "/contents", fields, self.item["id"])
+        require(isinstance(data, dict) and type(data.get("count")) is int and data["count"] >= 0)
+        require(isinstance(data.get("files"), list) and len(data["files"]) <= data["count"])
+        require(all(isinstance(name, str) and name for name in data["files"]))
+        return data
+
+    def present(self, names):
+        if self.listing is None:
+            self.listing = perform(self.root_files)
+        if "gap" in self.listing:
+            raise Gap(self.listing["gap"])
+        data = self.listing["value"]
+        if any(name.casefold().split(".")[0] in names for name in data["files"]):
+            return True
+        # The Contents API caps a directory listing at 1,000 entries.
+        require(data["count"] < 1000, "incomplete")
+        return False
+
+    def readme(self):
+        return self.present({"readme"})
+
+    def license(self):
+        require("spdx_id" in self.meta)
+        spdx = self.meta["spdx_id"]
+        require(spdx is None or isinstance(spdx, str) and bool(spdx))
+        if spdx == "NOASSERTION":
+            return "unrecognized"
+        if spdx is not None:
+            return "present"
+        return "unrecognized" if self.present({"license", "licence", "copying"}) else "missing"
+
+
+def releases(reader, item):
+    rows = reader.pages(path_for(item) + "/releases", RELEASE_FIELDS,
+                        lambda row: row_number(row, 4), item["id"])
+    latest = None
+    for ident, draft, prerelease, published_at in rows:
+        require(type(draft) is bool and type(prerelease) is bool)
+        if not draft and not prerelease:
+            stable = (utc_stamp(published_at), ident)
+            if latest is None or stable > latest:
+                latest = stable
+    if latest is None:
+        return None
+    return {"id": latest[1], "published_at": latest[0]}
+
+
+def security(meta):
+    status = meta.get("security_and_analysis")
+    if status is None:
+        status = {}
+    require(isinstance(status, dict))
+    result = {}
+    for feature in ("secret_scanning", "push_protection"):
+        value = status.get(feature)
+        require(value is None or isinstance(value, str))
+        result[feature] = value if value in {"enabled", "disabled", "unsupported"} else "unknown"
+    return result
+
+
+def latest_run(reader, item, workflow_id, name, sha=None):
+    params = {"branch": name, "per_page": 1}
+    if sha is not None:
+        params["head_sha"] = sha
+    endpoint = f"{path_for(item)}/actions/workflows/{workflow_id}/runs?{urlencode(params)}"
+    rows = reader.get(endpoint, RUN_FIELDS, item["id"])
+    require(isinstance(rows, list) and len(rows) <= 1)
+    if not rows:
+        return None
+    run = rows[0]
+    require(isinstance(run, dict) and positive(run.get("workflow_id"))
+            and run["workflow_id"] == workflow_id and run.get("head_branch") == name
+            and valid_sha(run.get("head_sha")) and (sha is None or run["head_sha"] == sha))
+    require(isinstance(run.get("status"), str) and "conclusion" in run
+            and (run["conclusion"] is None or isinstance(run["conclusion"], str)))
+    return run
+
+
+def workflow_status(reader, item, workflow, name, sha):
+    state = workflow.get("state")
+    require(isinstance(state, str))
+    if state in {"disabled_fork", "disabled_inactivity", "disabled_manually", "deleted"}:
+        return "disabled"
+    if state != "active":
+        return "unknown"
+    run = latest_run(reader, item, workflow["id"], name, sha)
+    if run is None:
+        previous = latest_run(reader, item, workflow["id"], name)
+        if previous is None:
+            return "never"
+        require(previous["head_sha"] != sha, "incomplete")
+        return "stale"
+    if run["status"] in {"queued", "in_progress", "requested", "waiting", "pending"}:
+        return "pending"
+    if run["status"] == "completed":
+        conclusion = run["conclusion"]
+        if conclusion in {"success", "failure", "cancelled", "skipped", "timed_out", "stale"}:
+            return conclusion
+        if conclusion in {"action_required", "startup_failure"}:
+            return "failure"
+    return "unknown"
+
+
+def ci(reader, item, get_branch):
+    workflows = list(reader.pages(path_for(item) + "/actions/workflows", WORKFLOW_FIELDS, object_id, item["id"]))
+    expected = {workflow["path"]: workflow["kind"] for workflow in item["expected_workflows"]}
+    seen = set()
+    results = []
+    for workflow in workflows:
+        path = workflow.get("path")
+        require(isinstance(path, str) and bool(path))
+        require(path not in seen, "incomplete")
+        seen.add(path)
+        kind = "deploy" if path.startswith("dynamic/pages/") else expected.get(path, "other")
+        try:
+            name, sha, _ = get_branch()
+            result = workflow_status(reader, item, workflow, name, sha)
+        except Gap:
+            # Preserve results for other workflows, but never claim full coverage.
+            result = "unknown"
+        results.append({"kind": kind, "status": result})
+    results.extend({"kind": expected[path], "status": "missing"} for path in expected.keys() - seen)
+    if not results:
+        results.append({"kind": "other", "status": "missing"})
+    return sorted(results, key=lambda result: (result["kind"], result["status"]))
+
+
+def gitlink(reader, item, commit_sha, path):
+    base = path_for(item)
+    alias = item["id"]
+    commit = reader.get(f"{base}/git/commits/{commit_sha}", "{sha,tree_sha:.tree.sha}", alias)
+    require(isinstance(commit, dict) and commit.get("sha") == commit_sha and valid_sha(commit.get("tree_sha")))
+    tree_sha = commit["tree_sha"]
+    parts = path.split("/")
+    for index, part in enumerate(parts):
+        tree_fields = '{sha,truncated,tree:(.tree | if type == "array" then map({path,mode,type,sha}) else null end)}'
+        tree = reader.get(f"{base}/git/trees/{tree_sha}", tree_fields, alias)
+        require(isinstance(tree, dict) and tree.get("sha") == tree_sha and isinstance(tree.get("tree"), list)
+                and type(tree.get("truncated")) is bool)
+        require(not tree["truncated"], "incomplete")
+        matches = []
+        for node in tree["tree"]:
+            require(isinstance(node, dict) and isinstance(node.get("path"), str)
+                    and isinstance(node.get("mode"), str) and isinstance(node.get("type"), str)
+                    and valid_sha(node.get("sha")))
+            if node["path"] == part:
+                matches.append(node)
+        require(len(matches) <= 1)
+        if not matches:
+            return None
+        node = matches[0]
+        if index == len(parts) - 1:
+            return node["sha"] if node["mode"] == "160000" and node["type"] == "commit" else None
+        if node["mode"] != "040000" or node["type"] != "tree":
+            return None
+        tree_sha = node["sha"]
+    return None
+
+
+def paired_revision(reader, item, branch, core_branch):
+    pair = item["pair"]
+    link = gitlink(reader, item, branch[1], pair["path"])
+    if link is None:
+        return "missing"
+    if "pin" in pair:
+        return "pinned" if link == pair["pin"] else "pin_mismatch"
+    return "aligned" if link == core_branch[1] else "different"
+
+
+def value(result):
+    return {"value": result}
+
+
+def gap(reason):
+    return {"gap": reason}
+
+
+def perform(action):
+    try:
+        return value(action())
+    except Gap as error:
+        return gap(str(error))
+
+
+def collect(items, request=get, log=None):
+    """Collect only the capabilities enabled for each normalized target."""
+    reader = Reader(request, log)
+    metadata = {}
+    dependencies = {}
+    branches = {}
+    rows = {}
+    core_ids = {item["pair"]["id"] for item in items.values() if "paired_revision" in item["checks"]}
+    for alias, item in sorted(items.items()):
+        checks = {cap: gap("blocked") for cap in sorted(set(item["checks"]) | {"metadata", "visibility"})}
+        rows[alias] = {"id": alias, "observed_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "checks": checks}
+        fields = ["id", "full_name", "visibility"]
+        fields.extend(field for cap, field in META_FIELDS.items() if cap in checks)
+        if checks.keys() & (HEAD_CHECKS | {"branch_protection"}) or alias in core_ids:
+            fields.append("default_branch")
+        try:
+            meta = reader.get(path_for(item), "{" + ",".join(fields) + "}", alias)
+            verify_identity(meta, item)
+        except Gap as error:
+            checks["metadata"] = gap(str(error))
+            continue
+        checks["metadata"] = value(True)
+        visibility = perform(lambda: repository_visibility(meta))
+        checks["visibility"] = visibility
+        if visibility.get("value") == item["expected_visibility"]:
+            metadata[alias] = meta
+
+    def branch_for(alias):
+        if alias not in branches:
+            branches[alias] = perform(lambda: head(reader, items[alias], metadata[alias]))
+        result = branches[alias]
+        if "gap" in result:
+            raise Gap(result["gap"])
+        return result["value"]
+
+    for alias, meta in metadata.items():
+        item = items[alias]
+        checks = rows[alias]["checks"]
+        files = Contents(reader, item, meta)
+
+        def description():
+            desc = meta.get("description")
+            require("description" in meta and (desc is None or isinstance(desc, str)))
+            return bool(desc and desc.strip())
+
+        def protection():
+            protected = branch_for(alias)[2]
+            require(type(protected) is bool)
+            return protected
+
+        def pair():
+            core = item["pair"]["id"]
+            require(core in metadata, "blocked")
+            return paired_revision(reader, item, branch_for(alias), branch_for(core))
+
+        actions = {
+            "activity": lambda: utc_stamp(meta.get("pushed_at")),
+            "description": description,
+            "readme": files.readme,
+            "license": files.license,
+            "pull_requests": lambda: pull_requests(reader, item),
+            "issues": lambda: issues(reader, item),
+            "ci": lambda: ci(reader, item, lambda: branch_for(alias)),
+            "branch_protection": protection,
+            "releases": lambda: releases(reader, item),
+            "security_status": lambda: security(meta),
+            "paired_revision": pair,
+        }
+        for cap in sorted(checks.keys() & actions.keys()):
+            if cap == "issues" and meta.get("has_issues") is False:
+                checks[cap] = {"na": True}
+            elif cap == "issues" and meta.get("has_issues") is not True:
+                checks[cap] = gap("invalid_response")
+            else:
+                checks[cap] = perform(actions[cap])
+            if cap in HEAD_CHECKS and "value" in checks[cap] and alias in branches:
+                dependencies[(alias, cap)] = {alias}
+                if cap == "paired_revision":
+                    dependencies[(alias, cap)].add(item["pair"]["id"])
+
+        prs = checks.get("pull_requests", {}).get("value", {})
+        if set(checks.get("issues", {}).get("value", [])) & set(prs.get("open", []) + prs.get("draft", [])):
+            checks["issues"] = gap("invalid_response")
+
+    changes = {}
+    for alias in sorted(set().union(*dependencies.values())):
+        item = items[alias]
+        try:
+            meta = reader.get(path_for(item), "{id,full_name,visibility,default_branch}", alias)
+            verify_identity(meta, item)
+            require(repository_visibility(meta) == item["expected_visibility"], "visibility_mismatch")
+            require(branch_name(meta) == branch_for(alias)[0], "head_changed")
+            require(head(reader, item, meta)[:2] == branch_for(alias)[:2], "head_changed")
+        except Gap as error:
+            changes[alias] = str(error)
+    for (alias, cap), aliases in dependencies.items():
+        reason = next((changes[key] for key in sorted(aliases) if key in changes), None)
+        if reason is not None:
+            rows[alias]["checks"][cap] = gap(reason)
+    for alias, reason in changes.items():
+        if reason in {"identity_mismatch", "visibility_mismatch"}:
+            checks = rows[alias]["checks"]
+            checks.update({key: gap("blocked") for key in checks})
+            checks["metadata" if reason == "identity_mismatch" else "visibility"] = gap(reason)
+    return list(rows.values())
+
+
+def discover(items, request=get):
+    """Compare an explicitly requested authenticated repository listing to the local scope."""
+    reader = Reader(request)
+    try:
+        repositories = reader.pages(
+            "user/repos?visibility=all&affiliation=owner,collaborator,organization_member&sort=full_name&direction=asc",
+            DISCOVERY_FIELDS, object_id)
+        names = {}
+        for repo in repositories:
+            require(isinstance(repo.get("full_name"), str) and bool(repo["full_name"]))
+            names[repo["id"]] = repo["full_name"]
+    except Gap as error:
+        return {"new_ids": [], "renamed": [], "unseen": [], "gap": str(error)}
+    known = {item["repo_id"] for item in items.values()}
+    return {
+        "new_ids": sorted(names.keys() - known),
+        "renamed": sorted(alias for alias, item in items.items()
+                          if item["repo_id"] in names and names[item["repo_id"]] != item["repo"]),
+        "unseen": sorted(alias for alias, item in items.items() if item["repo_id"] not in names),
+        "gap": None,
+    }
