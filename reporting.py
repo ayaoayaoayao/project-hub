@@ -414,10 +414,19 @@ def _overview_lines(summary):
 
 def markdown(summary):
     """Render the sanitized overview with coverage before project details."""
+    pr = summary["coverage"]["pull_requests"]
+    if not pr["expected"]:
+        label = "未启用 PR 检查"
+    elif not pr["covered"]:
+        label = "PR 和草稿数量未知"
+    else:
+        label = (f"已覆盖 {pr['covered']}/{pr['expected']} 个 PR 检查目标"
+                 f" · 待核对 {len(summary['candidates'])} 个 · 草稿 {len(summary['drafts'])} 个")
+        if pr["covered"] < pr["expected"]:
+            label += "（仅计已查全的项目）"
     lines = [
         "# 项目总览", "",
-        f"基准时间 `{summary['reference_at']}` · {len(summary['projects'])} 个项目"
-        f" · 已确认待核对 PR {len(summary['candidates'])} 个 · 草稿 {len(summary['drafts'])} 个",
+        f"基准时间 `{summary['reference_at']}` · {len(summary['projects'])} 个项目 · {label}",
         "", "## 覆盖与缺口", "",
     ]
     lines.extend(_coverage_lines(summary))

@@ -87,6 +87,7 @@ class Reader:
         self.request = request
         self.log = log
         self.limited = False
+        self.detail_targets = set()
 
     def get(self, endpoint, fields, alias=None, page=None):
         if self.limited:
@@ -94,7 +95,10 @@ class Reader:
         start = monotonic()
         code = "ok"
         try:
-            return self.request(endpoint, fields)
+            data = self.request(endpoint, fields)
+            if alias and endpoint.startswith("repos/") and endpoint.count("/") > 2:
+                self.detail_targets.add(alias)
+            return data
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             code = api_gap(error)
             self.limited = code == "rate_limited"
@@ -191,8 +195,26 @@ def issues(reader, item):
     return sorted(result)
 
 
+def tree_entries(reader, item, ref, *, exact=False):
+    fields = '{sha,truncated,tree:(.tree | if type == "array" then map({path,mode,type,sha}) else null end)}'
+    tree = reader.get(f"{path_for(item)}/git/trees/{quote(ref, safe='')}", fields, item["id"])
+    require(isinstance(tree, dict) and valid_sha(tree.get("sha")) and isinstance(tree.get("tree"), list)
+            and type(tree.get("truncated")) is bool)
+    require(not exact or tree["sha"] == ref)
+    require(not tree["truncated"], "incomplete")
+    entries = {}
+    for node in tree["tree"]:
+        require(isinstance(node, dict) and isinstance(node.get("path"), str)
+                and node["path"] not in entries and valid_sha(node.get("sha")))
+        require((node.get("type"), node.get("mode")) in (
+            ("tree", "040000"), ("commit", "160000"), ("blob", "100644"),
+            ("blob", "100755"), ("blob", "120000")))
+        entries[node["path"]] = node
+    return entries
+
+
 class Contents:
-    """Inspect only a root directory listing. Never fetch a file or its body."""
+    """One non-recursive tree. Do not count submodules or links as regular files."""
     def __init__(self, reader, item, meta):
         self.reader = reader
         self.item = item
@@ -200,25 +222,16 @@ class Contents:
         self.listing = None
 
     def root_files(self):
-        fields = ('if type == "array" then {count:length, files:'
-                  '[.[] | select(.type == "file") | .name]} else null end')
-        data = self.reader.get(path_for(self.item) + "/contents", fields, self.item["id"])
-        require(isinstance(data, dict) and type(data.get("count")) is int and data["count"] >= 0)
-        require(isinstance(data.get("files"), list) and len(data["files"]) <= data["count"])
-        require(all(isinstance(name, str) and name for name in data["files"]))
-        return data
+        entries = tree_entries(self.reader, self.item, branch_name(self.meta))
+        return {name.casefold().split(".")[0] for name, node in entries.items()
+                if node["mode"] in ("100644", "100755")}
 
     def present(self, names):
         if self.listing is None:
             self.listing = perform(self.root_files)
         if "gap" in self.listing:
             raise Gap(self.listing["gap"])
-        data = self.listing["value"]
-        if any(name.casefold().split(".")[0] in names for name in data["files"]):
-            return True
-        # The Contents API caps a directory listing at 1,000 entries.
-        require(data["count"] < 1000, "incomplete")
-        return False
+        return bool(names & self.listing["value"])
 
     def readme(self):
         return self.present({"readme"})
@@ -337,22 +350,9 @@ def gitlink(reader, item, commit_sha, path):
     tree_sha = commit["tree_sha"]
     parts = path.split("/")
     for index, part in enumerate(parts):
-        tree_fields = '{sha,truncated,tree:(.tree | if type == "array" then map({path,mode,type,sha}) else null end)}'
-        tree = reader.get(f"{base}/git/trees/{tree_sha}", tree_fields, alias)
-        require(isinstance(tree, dict) and tree.get("sha") == tree_sha and isinstance(tree.get("tree"), list)
-                and type(tree.get("truncated")) is bool)
-        require(not tree["truncated"], "incomplete")
-        matches = []
-        for node in tree["tree"]:
-            require(isinstance(node, dict) and isinstance(node.get("path"), str)
-                    and isinstance(node.get("mode"), str) and isinstance(node.get("type"), str)
-                    and valid_sha(node.get("sha")))
-            if node["path"] == part:
-                matches.append(node)
-        require(len(matches) <= 1)
-        if not matches:
+        node = tree_entries(reader, item, tree_sha, exact=True).get(part)
+        if node is None:
             return None
-        node = matches[0]
         if index == len(parts) - 1:
             return node["sha"] if node["mode"] == "160000" and node["type"] == "commit" else None
         if node["mode"] != "040000" or node["type"] != "tree":
@@ -393,13 +393,14 @@ def collect(items, request=get, log=None):
     dependencies = {}
     branches = {}
     rows = {}
-    core_ids = {item["pair"]["id"] for item in items.values() if "paired_revision" in item["checks"]}
+    core_ids = {item["pair"]["id"] for item in items.values()
+                if "paired_revision" in item["checks"] and "pin" not in item["pair"]}
     for alias, item in sorted(items.items()):
         checks = {cap: gap("blocked") for cap in sorted(set(item["checks"]) | {"metadata", "visibility"})}
         rows[alias] = {"id": alias, "observed_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "checks": checks}
         fields = ["id", "full_name", "visibility"]
         fields.extend(field for cap, field in META_FIELDS.items() if cap in checks)
-        if checks.keys() & (HEAD_CHECKS | {"branch_protection"}) or alias in core_ids:
+        if checks.keys() & (HEAD_CHECKS | {"branch_protection", "readme", "license"}) or alias in core_ids:
             fields.append("default_branch")
         try:
             meta = reader.get(path_for(item), "{" + ",".join(fields) + "}", alias)
@@ -439,7 +440,8 @@ def collect(items, request=get, log=None):
         def pair():
             core = item["pair"]["id"]
             require(core in metadata, "blocked")
-            return paired_revision(reader, item, branch_for(alias), branch_for(core))
+            core_head = None if "pin" in item["pair"] else branch_for(core)
+            return paired_revision(reader, item, branch_for(alias), core_head)
 
         actions = {
             "activity": lambda: utc_stamp(meta.get("pushed_at")),
@@ -463,33 +465,46 @@ def collect(items, request=get, log=None):
                 checks[cap] = perform(actions[cap])
             if cap in HEAD_CHECKS and "value" in checks[cap] and alias in branches:
                 dependencies[(alias, cap)] = {alias}
-                if cap == "paired_revision":
+                if cap == "paired_revision" and "pin" not in item["pair"]:
                     dependencies[(alias, cap)].add(item["pair"]["id"])
 
         prs = checks.get("pull_requests", {}).get("value", {})
         if set(checks.get("issues", {}).get("value", [])) & set(prs.get("open", []) + prs.get("draft", [])):
             checks["issues"] = gap("invalid_response")
 
+    # Detail endpoints do not all include a repository ID. Discard observations
+    # if the repository changed identity or access during the scan.
     changes = {}
-    for alias in sorted(set().union(*dependencies.values())):
+    versioned = set().union(*dependencies.values())
+    for alias in sorted(reader.detail_targets):
         item = items[alias]
         try:
-            meta = reader.get(path_for(item), "{id,full_name,visibility,default_branch}", alias)
+            fields = "{id,full_name,visibility,default_branch}" if alias in versioned else "{id,full_name,visibility}"
+            meta = reader.get(path_for(item), fields, alias)
             verify_identity(meta, item)
             require(repository_visibility(meta) == item["expected_visibility"], "visibility_mismatch")
-            require(branch_name(meta) == branch_for(alias)[0], "head_changed")
-            require(head(reader, item, meta)[:2] == branch_for(alias)[:2], "head_changed")
         except Gap as error:
-            changes[alias] = str(error)
-    for (alias, cap), aliases in dependencies.items():
-        reason = next((changes[key] for key in sorted(aliases) if key in changes), None)
-        if reason is not None:
-            rows[alias]["checks"][cap] = gap(reason)
-    for alias, reason in changes.items():
-        if reason in {"identity_mismatch", "visibility_mismatch"}:
+            reason = str(error)
+            changes[alias] = reason
             checks = rows[alias]["checks"]
             checks.update({key: gap("blocked") for key in checks})
-            checks["metadata" if reason == "identity_mismatch" else "visibility"] = gap(reason)
+            checks["metadata" if reason != "visibility_mismatch" else "visibility"] = gap(reason)
+            continue
+
+        if alias in versioned:
+            try:
+                require(branch_name(meta) == branch_for(alias)[0], "head_changed")
+                require(head(reader, item, meta)[:2] == branch_for(alias)[:2], "head_changed")
+            except Gap as error:
+                changes[alias] = str(error)
+                if "branch_protection" in rows[alias]["checks"]:
+                    rows[alias]["checks"]["branch_protection"] = gap(str(error))
+
+    for (alias, cap), aliases in dependencies.items():
+        if alias in changes:
+            rows[alias]["checks"][cap] = gap(changes[alias])
+        elif aliases & changes.keys():
+            rows[alias]["checks"][cap] = gap("blocked")
     return list(rows.values())
 
 

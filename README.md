@@ -55,10 +55,10 @@ python -B overview.py discover "$private/overview.json"
 | paired-private | private-app 的检查及配对版本 |
 | public-resource | sandbox 的检查及简介、根目录 README、许可证 |
 
-- 使用 `enable`、`disable` 对单个目标调整。身份和可见性必须保留，冲突和未知项一律拒绝。未启用的能力不会额外请求相应端点。仓库身份或可见性不匹配会阻断后续采集。
+- 使用 `enable`、`disable` 对单个目标调整。身份和可见性必须保留，冲突和未知项一律拒绝。未启用的能力不会额外请求相应端点。仓库身份或可见性不匹配会阻断后续采集。读取明细后会再核对一次身份和可见性，无法确认时丢弃该仓库明细。只读元数据的目标无需重复请求。
 - 仅在需要时启用 `releases`。工作流分类示例见虚构清单的 `expected_workflows`。配置工作流时需同时启用 `ci`。
-- `paired-private` 须指定 `"pair":{"id":"core","path":".core"}`，其中 core 是同一清单里 paired-core 的别名。可添加 `pin` 指定预期的完整 40 位小写提交 SHA。固定值优先，仅比较指定路径。
-- 关注层级 `attention` 默认 active，阶段 `stage` 默认 unspecified。可设置 UTC 复查日 `review_date`（YYYY-MM-DD）。`next_action` 使用受控代码 review、test、release、sync、document、plan 或 none，不保存私人备注。未指定动作时按已确认事项或核心缺口提供建议。阶段由用户维护。
+- `paired-private` 须指定 `"pair":{"id":"core","path":".core"}`，其中 core 是同一清单里 paired-core 的别名。可添加 `pin` 指定预期的完整 40 位小写提交 SHA。设定固定值时仍核对核心仓库身份，但不会为了配对比较读取核心分支的最新提交。
+- 关注层级 `attention` 默认 active，阶段 `stage` 默认 unspecified。可设置 UTC 复查日 `review_date`（YYYY-MM-DD）。`next_action` 使用受控代码 review、test、release、sync、document、plan 或 none，不保存私人备注。未指定动作或选择 none 时，按已确认事项或核心缺口提供建议。阶段由用户维护。
 - GitHub 凭据只授予实际启用的读取范围，如 Metadata、Contents、Pull requests、Issues、Actions。安全字段缺失不要求扩大权限。请求限流后停止本轮后续远端请求。404 单独记录为不可确认。
 
 ## 诊断与交接

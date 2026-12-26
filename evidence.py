@@ -91,8 +91,10 @@ def validate(data):
         numbers = prs.get("open", []) + prs.get("draft", []) + checks.get("issues", {}).get("value", [])
         if len(set(numbers)) != len(numbers) or any(type(n) is not int for n in numbers):
             raise ValueError("inconsistent issue or PR numbers")
-        if (checks.get("metadata", {}).get("value") is not True or
-                checks.get("visibility", {}).get("value") != scope[key]["expected_visibility"]):
-            if any("value" in result for cap, result in checks.items() if cap not in REQUIRED):
+        verified = checks.get("metadata", {}).get("value") is True
+        if not verified and "value" in checks.get("visibility", {}):
+            raise ValueError("visibility without a verified identity")
+        if not verified or checks.get("visibility", {}).get("value") != scope[key]["expected_visibility"]:
+            if any("gap" not in result for cap, result in checks.items() if cap not in REQUIRED):
                 raise ValueError("untrusted observations after identity check")
     return reference
