@@ -85,5 +85,5 @@ def detail_lines(project, status_labels, workflow_labels):
             label += " " + _literal(workflow["name"])
         if workflow["url"]:
             label = f"[{label}]({workflow['url']})"
-        lines.append(f"- CI · {label} · {status_labels[workflow['status']]}")
+        lines.append(f"- 默认分支 CI · {label} · {status_labels[workflow['status']]}")
     return lines

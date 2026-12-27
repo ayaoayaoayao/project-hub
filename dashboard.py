@@ -4,6 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 from html import escape
 
+from briefing import URGENT_TITLE
 from reporting import (
     ACTION_LABELS,
     ATTENTION_LABELS,
@@ -340,7 +341,32 @@ def _coverage(summary, names):
     <h3>覆盖缺口</h3>{gaps_html}'''
 
 
-def render(summary):
+def _brief(summary, brief, names):
+    if brief is None:
+        return ""
+    current = {project["id"] for project in summary["projects"]}
+    stamp = escape(summary["comparison"]["from_at"])
+    blocks = ['<section aria-labelledby="brief-title"><h2 id="brief-title">自上次巡检以来</h2>',
+              f'<p class="quiet">对比基准 {stamp}</p>']
+    if not brief:
+        blocks.append('<p>可比较范围内未见变化。</p>')
+    for title, rows in brief:
+        items = []
+        for alias, message in rows:
+            link = _project_link(alias, names) if alias in current else f"<code>{escape(alias)}</code>"
+            items.append(f'<li>{link} · {escape(message)}</li>')
+        more = ""
+        if len(items) > 5 and title != URGENT_TITLE:
+            more = (f'<details><summary>另有 {len(items)-5} 项</summary>'
+                    f'<ul class="gaps">{"".join(items[5:])}</ul></details>')
+            items = items[:5]
+        blocks.append(f'<div class="panel"><h3>{escape(title)}</h3>'
+                      f'<ul class="gaps">{"".join(items)}</ul>{more}</div>')
+    blocks.append('</section>')
+    return "".join(blocks)
+
+
+def render(summary, brief=None):
     """Return an offline dashboard with HTML-escaped evidence and fixed, hashed assets."""
     personal_view = summary.get("view") == "personal"
     style = STYLE + PERSONAL_STYLE if personal_view else STYLE
@@ -376,6 +402,7 @@ def render(summary):
     <p class="quiet">基准时间 <time datetime="{reference}">{reference}</time></p>
     <div class="stats">{_metrics(summary, personal_view)}</div>
   </section>
+  {_brief(summary, brief, names)}
   <section id="todo" aria-labelledby="todo-title">
     <h2 id="todo-title">优先事项与下一步</h2>{_todo(summary, names)}
   </section>

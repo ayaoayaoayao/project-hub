@@ -19,7 +19,7 @@ CAPABILITY_LABELS = {
     "license": "许可证",
     "pull_requests": "PR",
     "issues": "Issue",
-    "ci": "CI",
+    "ci": "默认分支 CI",
     "branch_protection": "分支保护",
     "releases": "发布",
     "security_status": "安全设置",
@@ -283,6 +283,19 @@ def _project_details(project, row, observations, not_applicable):
     return details
 
 
+def _next_action(project, findings, gaps):
+    # A planned action must not mask blocking evidence.
+    if not ("P0" in findings or "P1" in findings):
+        if gaps.keys() & CORE:
+            return "review"
+        if project.get("action") not in (None, "none"):
+            return project["action"]
+    if findings:
+        first_reason = next(iter(findings.values()))[0]
+        return REASON_ACTIONS.get(first_reason, "review")
+    return None
+
+
 def analyze(policy, rows, reference):
     """Return an overview of validated policy and snapshot rows at a UTC instant."""
     coverage = {
@@ -314,14 +327,7 @@ def analyze(policy, rows, reference):
         findings = _finding_reasons(project, observations, gaps, reference)
         for priority, reasons in findings.items():
             report["findings"].append(dict(priority=priority, id=alias, reasons=reasons))
-        action = project.get("action")
-        if action == "none":
-            action = None
-        if action is None and findings:
-            first_reason = next(iter(findings.values()))[0]
-            action = REASON_ACTIONS.get(first_reason, "review")
-        if action is None and gaps.keys() & CORE:
-            action = "review"
+        action = _next_action(project, findings, gaps)
         if action is not None:
             report["next_actions"].append(dict(id=alias, action=action))
 
@@ -445,7 +451,7 @@ def _overview_lines(summary):
     return lines + ([""] + details if details else [])
 
 
-def markdown(summary):
+def markdown(summary, brief=None):
     """Render an overview with coverage before project details."""
     names = {p["id"]: personal.reference(p) for p in summary["projects"]}
     pr = summary["coverage"]["pull_requests"]
@@ -461,10 +467,17 @@ def markdown(summary):
     lines = [
         "# 项目总览", "",
         f"基准时间 `{summary['reference_at']}` · {len(summary['projects'])} 个项目 · {label}",
-        "", "## 覆盖与缺口", "",
     ]
     if summary.get("view") == "personal":
         lines[1:2] = ["", "> " + personal.NOTICE, ""]
+    if brief is not None:
+        lines.extend(("", "## 自上次巡检以来", "", f"对比基准 `{summary['comparison']['from_at']}`"))
+        if not brief:
+            lines.append("可比较范围内未见变化。")
+        for heading, rows in brief:
+            lines.extend(("", f"### {heading}", ""))
+            lines.extend(f"- `{alias}` · {message}" for alias, message in rows)
+    lines.extend(("", "## 覆盖与缺口", ""))
     lines.extend(_coverage_lines(summary))
 
     lines.extend(("", "## 优先事项", ""))

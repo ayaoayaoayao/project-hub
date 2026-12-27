@@ -38,6 +38,8 @@
 !/test_overview.py
 !/examples/overview.json
 !/history.py
+!/briefing.py
+!/test_iteration.py
 !/handoff.py
 !/dashboard.py
 !/local_inspect.py

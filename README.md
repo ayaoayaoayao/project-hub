@@ -1,6 +1,6 @@
 # Project Hub · 只读项目总览
 
-本地运行，默认按别名和编号列出待办和覆盖缺口。个人视图可查看中文名称、标题和 GitHub 直达链接。1.0.0-rc.2 是私有验收候选版，保留原有 PR 工具和旧总览输入。无后台任务、模型调用或自动上传。首次使用请先读 [隐私说明](SECURITY.md)。
+本地运行，默认按别名和编号列出待办和覆盖缺口。个人视图可查看中文名称、标题和 GitHub 直达链接。1.0.0-rc.3 是私有验收候选版，保留原有 PR 工具和旧总览输入。无后台任务、模型调用或自动上传。首次使用请先读 [隐私说明](SECURITY.md)。
 
 ## 离线体验
 
@@ -9,7 +9,7 @@
 ```sh
 demo="$(mktemp -d)"
 cp examples/before.json examples/after.json "$demo/"
-python -B overview.py replay "$demo/after.json" --format html --output "$demo/board.html"
+python -B overview.py replay "$demo/after.json" --previous "$demo/before.json" --format html --output "$demo/board.html"
 python -B overview.py diff "$demo/before.json" "$demo/after.json"
 python -B overview.py handoff "$demo/after.json" --at 2026-01-08T09:00:00Z
 printf '%s\n' "$demo/board.html"
@@ -38,6 +38,19 @@ python -B overview.py discover "$private/overview.json"
 
 **仅在需要比对范围时使用 `discover`**。它独立枚举当前账号能看到的仓库（包括协作仓库和组织），只列出清单外数字 ID、名称变化及本轮不可见的别名。访问失败时不能推断已删除。不会自动加入、移除或修改清单。
 
+## 从第二次巡检起看变化
+
+保留上次的脱敏证据。在下一次正常扫描时加入 `--previous`，或用两份已有证据离线生成同一份简报。下面两条命令可分别使用，文件名按轮次更换。
+
+```sh
+python -B overview.py scan "$private/overview.json" --previous "$private/run-01.json" --save-evidence "$private/run-02.json"
+python -B overview.py replay "$private/run-02.json" --previous "$private/run-01.json" --format html --output "$private/changes-02.html"
+```
+
+- 先看本次 P0、P1 和到期复核，再看新见的待复核 PR、从草稿或演练转入的编号和新见 Issue。对照两次检查时，未见某个编号无法证明它已关闭或合并。不可比较项单列。只看本轮时省略 `--previous`。
+- 早期证据与当前证据按各自采集基准计算，时间须严格递增。不能同时使用 `--previous` 和 `--at`。退出码按两轮覆盖缺口计算，任一轮有核心缺口即返回 2。历史比较不增加网络请求。
+- 可与 `scan --personal` 结合，点击简报中的项目跳到本轮详情。另存的证据和交接仍只含本轮数据。不要重复使用已有的输出文件名。
+
 ## 个人看板与交接
 
 在可信设备上使用 `scan --personal`。已有清单可直接使用，核验通过后显示 GitHub 仓库全名。要加中文显示名，参照 [虚构配置](examples/personal.json) 将清单版本改成 `"0.4"`，在目标上增加 `"display_name": "示例工具箱"`。保留原有 `id`，改变显示名不影响历史比对。显示名最多 80 个可打印字符。
@@ -61,16 +74,16 @@ python -B overview.py replay "$private/run-02.json" --format html --output "$pri
 - 等有下一轮真实采集后，再用 `python -B overview.py diff "$private/run-01.json" "$private/run-02.json"`。两份证据按各自的基准校验，时间须严格递增。比较范围、策略、编号分类、检查结果及两次均出现的事项类别。普通活动时间变化不产生提醒。两次都有开放 Issue 不代表同一个编号一直开放。
 - 比较依赖稳定别名，不能识别别名被挪给另一仓库。改名或换上游、调整工作流用途后请人工确认可比性。CI 只比较用途类别的观测，无法证明两次运行属于同一个工作流。同类多条且结果分布改变时列为不可比较。编号不再出现不代表已关闭或合并。
 - `handoff` 默认按当前 UTC 复核时效，为 focus、active 项目列出阶段、建议目标、证据、缺口和待决定事项。只有历史复盘才使用 `--at`。同类项目的已知工作流成功记录只提供复用线索，不能证明方案适配。交接不调用模型，分享前仍需人工检查。
-- `--version` 显示软件版本。清单支持 0.2、0.3 和 0.4。证据兼容 0.2 和 0.3，写出 0.3。默认总览 JSON 版本为 0.3，个人总览为 0.4，带有 `view: personal` 标记。差异与离线交接的输出版本分别为 0.4 和 0.5。只有证据能用作重放输入。
+- `--version` 显示软件版本。清单支持 0.2、0.3 和 0.4。证据兼容 0.2 和 0.3，写出 0.3。默认总览 JSON 版本为 0.3，个人总览为 0.4，带有 `view: personal` 标记。加 `--previous` 后总览 JSON 为 0.5，`comparison` 内是与 `diff` 一致的 0.5 差异，包含上轮缺口 `previous_gaps`。读取旧版 0.4 差异的工具需适配版本号，并处理 `persistent_findings` 中 PR 和 Issue 的共有编号 `numbers`。离线交接仍为 0.5。只有证据能用作重放输入。
 
 ## 如何读结果
 
 先看覆盖与缺口。各维度只统计启用且适用的目标。JSON 的 `coverage` 同时记录 `expected`、`covered`、`disabled` 和 `not_applicable`。Markdown 省略无适用目标的维度。横线表示该项未检查，未知表示无法确认。缺页、重复编号或截断都不能解释为零。列表每页 100 条，连续 100 个满页视为不完整。跨页采集不保证原子性。
 
-- `findings` 按 P0 身份或可见性异常、P1 工作流失败或固定版本不符、P2 待核对事项、P3 完善建议排序。问题与 `gaps` 分开。
+- `findings` 按 P0 身份或可见性异常、P1 工作流失败或固定版本不符、P2 待核对事项、P3 完善建议排序。问题与 `gaps` 分开。下一步优先响应 P0、P1。其余有核心缺口的项目先建议复核，再考虑清单中的计划动作。
 - `projects` 里按项目列出观测。普通 PR、草稿、演练分别见 `candidates`、`drafts`、`fixtures`。Issue 排除带 `pull_request` 标记的记录。关闭 Issue 的仓库不参与该项覆盖计算。
 - 安全字段不可见时报告未知。默认分支的 protected 标志不代表已经核实了具体规则。最近推送时间不能证明本地文件已备份。
-- 默认分支工作流按当前提交核对。旧成功、无可见运行、取消、已禁用、未配置与失败分开表示。用途根据显式配置分类，动态 Pages 工作流归部署，其余未指定用途归其他。通用工作流成功不能证明某项测试已通过。
+- 默认分支工作流按当前提交核对，无法据此判断单个 PR 能否合并。至少三条活跃工作流时先按分支与当前提交查询一页运行记录，完整且唯一的结果可直接使用。遇到同一工作流多次运行或缺失时单独查询，整页不可信时回退到逐条查询，可能多一次请求。旧成功、无可见运行、取消、已禁用、未配置与失败分开表示。用途根据显式配置分类，动态 Pages 工作流归部署，其余未指定用途归其他。通用工作流成功不能证明某项测试已通过。
 - README 和许可证文件存在性检查只查看根目录文件名，配合 GitHub 返回的 SPDX 识别结果。目录截断时无法确认的缺失将列为缺口。检查结果不构成法律意见。
 - Release 只取已发布且非预发布的最新记录，展示数字 ID 和时间。配对检查仅读取指定路径的 gitlink 和双方所需提交、树元数据，不下载子模块。提交不同需人工核对。
 

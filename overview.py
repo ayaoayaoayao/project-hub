@@ -7,6 +7,7 @@ from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
 
+import briefing
 import dashboard
 import github_checks
 import handoff
@@ -41,6 +42,7 @@ def arguments(argv):
         formats = ["json", "markdown"]
         if command in ("scan", "replay"):
             formats.append("html")
+            sub.add_argument("--previous", type=Path, help="与上次脱敏证据对比，显示变化简报")
         sub.add_argument("--format", choices=formats, default="markdown")
         sub.add_argument("--output", type=Path, help="将报告保存到仓库外的新文件")
         level = sub.add_mutually_exclusive_group()
@@ -56,14 +58,18 @@ def arguments(argv):
             sub.add_argument("--save-evidence", type=Path, help="新建可离线重放的证据文件")
         if command in ("replay", "handoff"):
             sub.add_argument("--at", help="指定 UTC 基准，重放默认使用采集基准，交接默认使用当前时间")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "replay" and args.previous and args.at is not None:
+        parser.error("history uses the original observation times")
+    return args
 
 
 def format_report(data, args):
     if args.format == "json":
         return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2)
-    if args.format == "html":
-        return dashboard.render(data)
+    if args.command in ("scan", "replay"):
+        renderer = dashboard.render if args.format == "html" else reporting.markdown
+        return renderer(data, briefing.sections(data) if "comparison" in data else None)
     if args.command == "discover":
         lines = ["# 可见范围比对（不修改清单）"]
         for field, label in (("new_ids", "清单外仓库数字 ID"), ("renamed", "名称变化"),
@@ -72,7 +78,7 @@ def format_report(data, args):
         if data["gap"]:
             lines.append("- 查询不完整　" + data["gap"])
         return "\n".join(lines)
-    renderer = {"diff": history.markdown, "handoff": handoff.markdown}.get(args.command, reporting.markdown)
+    renderer = {"diff": history.markdown, "handoff": handoff.markdown}[args.command]
     return renderer(data)
 
 
@@ -100,6 +106,15 @@ def summarize(packet, at=None):
 
 def execute(args, log):
     packet = read(outside_project(args.source))
+    previous = None
+    if getattr(args, "previous", None):
+        try:
+            previous = summarize(read(outside_project(args.previous)))
+            if args.command == "scan" and utc(previous["reference_at"]) >= now():
+                raise ValueError("invalid baseline")
+        except (ValidationError, ValueError, OSError, RuntimeError, OverflowError, RecursionError):
+            log("ERROR", "invalid_evidence", code="DATA001")
+            return 1
     if args.command in ("scan", "discover"):
         items = resolve(packet)
         log("INFO", "scope_loaded", expected=len(items))
@@ -129,8 +144,13 @@ def execute(args, log):
         result = handoff.build(summary)
     else:
         result = summary
-    emit(result, args, log)
     gaps = set()
+    if previous is not None:
+        result = dict(result, version="0.5", comparison=history.compare(previous, summary))
+        gaps.update(previous["gaps"])
+        if previous["gaps"]:
+            log("WARNING", "previous_coverage_gaps", gaps=sum(map(len, previous["gaps"].values())))
+    emit(result, args, log)
     for summary in summaries:
         log_findings(summary, log)
         gaps.update(summary["gaps"])

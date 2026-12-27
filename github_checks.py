@@ -32,6 +32,9 @@ PERSONAL_ISSUE_FIELDS = ('if type == "array" then map([.number,.state,has("pull_
 PERSONAL_WORKFLOW_FIELDS = '.workflows | if type == "array" then map({id,path,state,name}) else null end'
 PERSONAL_RUN_FIELDS = ('.workflow_runs | if type == "array" then '
                        'map({workflow_id,head_sha,head_branch,status,conclusion,id}) else null end')
+BATCH_RUN_FIELDS = ('{total_count,workflow_runs:(.workflow_runs | if type == "array" then '
+                    'map(if type == "object" and has("conclusion") then '
+                    '{workflow_id,head_sha,head_branch,status,conclusion,id} else null end) else null end)}')
 RELEASE_FIELDS = 'if type == "array" then map([.id,.draft,.prerelease,.published_at]) else null end'
 COMPARE_FIELDS = "{status,ahead_by,behind_by,base_sha:.base_commit.sha}"
 DISCOVERY_FIELDS = 'if type == "array" then map({id,full_name}) else null end'
@@ -289,6 +292,32 @@ def security(meta):
     return result
 
 
+def validate_run(run, name, sha):
+    require(isinstance(run, dict) and positive(run.get("workflow_id")) and run.get("head_branch") == name
+            and valid_sha(run.get("head_sha")) and (sha is None or run["head_sha"] == sha))
+    require(isinstance(run.get("status"), str) and "conclusion" in run
+            and (run["conclusion"] is None or isinstance(run["conclusion"], str)))
+
+
+def current_runs(reader, item, name, sha):
+    params = {"branch": name, "head_sha": sha, "per_page": 100}
+    endpoint = f"{path_for(item)}/actions/runs?{urlencode(params)}"
+    page = reader.get(endpoint, BATCH_RUN_FIELDS, item["id"])
+    require(isinstance(page, dict))
+    rows, total = page.get("workflow_runs"), page.get("total_count")
+    require(isinstance(rows, list) and len(rows) <= 100 and type(total) is int and total == len(rows))
+    runs = {}
+    run_ids = set()
+    for run in rows:
+        validate_run(run, name, sha)
+        run_id = object_id(run)
+        require(run_id not in run_ids, "incomplete")
+        run_ids.add(run_id)
+        workflow_id = run["workflow_id"]
+        runs[workflow_id] = None if workflow_id in runs else run
+    return runs
+
+
 def latest_run(reader, item, workflow_id, name, sha=None, *, include_id=False):
     params = {"branch": name, "per_page": 1}
     if sha is not None:
@@ -299,22 +328,20 @@ def latest_run(reader, item, workflow_id, name, sha=None, *, include_id=False):
     if not rows:
         return None
     run = rows[0]
-    require(isinstance(run, dict) and positive(run.get("workflow_id"))
-            and run["workflow_id"] == workflow_id and run.get("head_branch") == name
-            and valid_sha(run.get("head_sha")) and (sha is None or run["head_sha"] == sha))
-    require(isinstance(run.get("status"), str) and "conclusion" in run
-            and (run["conclusion"] is None or isinstance(run["conclusion"], str)))
+    validate_run(run, name, sha)
+    require(run["workflow_id"] == workflow_id)
     return run
 
 
-def workflow_status(reader, item, workflow, name, sha, detail=None):
+def workflow_status(reader, item, workflow, name, sha, detail=None, *, run=None):
     state = workflow.get("state")
     require(isinstance(state, str))
     if state in {"disabled_fork", "disabled_inactivity", "disabled_manually", "deleted"}:
         return "disabled"
     if state != "active":
         return "unknown"
-    run = latest_run(reader, item, workflow["id"], name, sha, include_id=detail is not None)
+    if run is None:
+        run = latest_run(reader, item, workflow["id"], name, sha, include_id=detail is not None)
     if run is None:
         previous = latest_run(reader, item, workflow["id"], name)
         if previous is None:
@@ -338,6 +365,9 @@ def workflow_status(reader, item, workflow, name, sha, detail=None):
 def ci(reader, item, get_branch, details=None):
     fields = WORKFLOW_FIELDS if details is None else PERSONAL_WORKFLOW_FIELDS
     workflows = list(reader.pages(path_for(item) + "/actions/workflows", fields, object_id, item["id"]))
+    use_batch = sum(workflow.get("state") == "active" for workflow in workflows) >= 3
+    batch_head = None
+    batched_runs = {}
     expected = {workflow["path"]: workflow["kind"] for workflow in item["expected_workflows"]}
     seen = set()
     results = []
@@ -353,7 +383,15 @@ def ci(reader, item, get_branch, details=None):
             detail = {"name": label if isinstance(label, str) and label.strip() else path, "run_id": None}
         try:
             name, sha, _ = get_branch()
-            result = workflow_status(reader, item, workflow, name, sha, detail)
+            if use_batch and batch_head is None and workflow.get("state") == "active":
+                batch_head = name, sha
+                try:
+                    batched_runs = current_runs(reader, item, name, sha)
+                except Gap:
+                    # An unavailable or incomplete page leaves each lookup to the workflow endpoint.
+                    pass
+            run = batched_runs.get(workflow["id"]) if batch_head == (name, sha) else None
+            result = workflow_status(reader, item, workflow, name, sha, detail, run=run)
         except Gap:
             # Preserve results for other workflows, but never claim full coverage.
             result = "unknown"
