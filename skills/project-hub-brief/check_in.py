@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[2]
+HISTORY_GAPS = {"public_events_truncated", "public_events_unavailable"}
 BLOCKERS = {"gh_not_installed", "gh_not_authenticated", "remote_discovery_failed"}
 
 
@@ -54,13 +55,19 @@ def check_in(report: dict, previous: dict, review: str | None) -> tuple[dict, di
                 })
 
     if review is not None:
-        if gaps:
+        # A history gap does not invalidate independent, current observations.
+        history_only = set(gaps) <= HISTORY_GAPS
+        if gaps and (not history_only or not changes or changes[0]["kind"] == "past_exposure"):
             status = "incomplete"
         elif review not in old.values() or not changes:
             status = "stale"
         else:
             status = "current"
-        return {"review": status, "items": changes if status == "current" else []}, previous
+        return {
+            "review": status,
+            "items": changes if status == "current" else [],
+            "gaps": sorted({gap.rsplit(": ", 1)[-1] for gap in gaps}),
+        }, previous
 
     # Missing, muted and resolved observations are indistinguishable from a brief alone.
     missing = [] if gaps else [old[key] for key in old.keys() - current.keys()]
@@ -109,6 +116,8 @@ def main() -> int:
                 tmp.flush()
                 os.fsync(tmp.fileno())
             os.replace(tmp.name, state)
+    if result.get("review") == "current":
+        return 0
     if report["gaps"]:
         return 2
     return 3 if result.get("review") == "stale" else 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import runpy
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -334,6 +335,22 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(late["kind"], "visibility_drift")
             repo["private"] = True
             self.assertEqual(run(*sync)["urgent"][0]["kind"], "past_exposure")
+
+    def test_review_only_relaxes_history_gaps_for_live_findings(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "skills/project-hub-brief/check_in.py"
+        check_in = runpy.run_path(str(script))["check_in"]
+        item = {"item_key": "example/app#visibility", "fingerprint": "one", "kind": "visibility_drift"}
+        report = {"source": "live", "gaps": ["public_events_truncated"], "urgent": [item], "quick": []}
+        for kind, expected in [("visibility_drift", "current"), ("past_exposure", "incomplete")]:
+            item["kind"] = kind
+            initial, state = check_in(report, {"pending": {}, "coverage": []}, None)
+            ref = initial["items"][0]["ref"]
+            result, unchanged = check_in(report, state, ref)
+            self.assertEqual(result["review"], expected)
+            self.assertEqual(result["gaps"], report["gaps"])
+            self.assertEqual(unchanged, state)
+            blocked = {**report, "gaps": ["example/app: protected_repo_missing"]}
+            self.assertEqual(check_in(blocked, state, ref)[0]["review"], "incomplete")
 
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
