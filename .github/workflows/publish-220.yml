@@ -1,0 +1,66 @@
+name: Publish v2.2.0
+on:
+  push:
+    branches: ['publish/v2.2.0']
+permissions: {}
+jobs:
+  mac:
+    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == '0fab7a21742f900c0d6cfccf0a635c7a2fbad451' && github.run_attempt == 1
+    runs-on: macos-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0fab7a21742f900c0d6cfccf0a635c7a2fbad451
+          persist-credentials: false
+      - name: Check macOS agent property list without loading it
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '0fab7a21742f900c0d6cfccf0a635c7a2fbad451'
+          python3 -B - <<'PY'
+          import plistlib, runpy, subprocess, sys, tempfile
+          from pathlib import Path
+          timer = runpy.run_path('skills/project-hub-brief/mac_timer.py')
+          spec = timer['specification']()
+          assert spec['StartInterval'] == 3600 and spec['RunAtLoad']
+          with tempfile.TemporaryDirectory() as tmp:
+              p = Path(tmp)/'probe.plist'
+              p.write_bytes(plistlib.dumps(spec))
+              subprocess.run(['/usr/bin/plutil', '-lint', str(p)],check=True)
+          PY
+  release:
+    needs: mac
+    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == '0fab7a21742f900c0d6cfccf0a635c7a2fbad451' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Publish only the verified main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ayaoayaoayao/project-hub
+          TARGET: 0fab7a21742f900c0d6cfccf0a635c7a2fbad451
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/publish/v2.2.0" --jq .object.sha)" = "$GITHUB_SHA"
+          test -z "$(gh api "repos/$GH_REPO/git/matching-refs/tags/v2.2.0" --jq '.[] | select(.ref=="refs/tags/v2.2.0") | .ref')"
+          tag=$(gh api "repos/$GH_REPO/git/tags" -f tag=v2.2.0 -f type=commit -f object="$TARGET" -f message="Project Hub v2.2.0" --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f ref=refs/tags/v2.2.0 -f sha="$tag" --silent
+          gh release create v2.2.0 --repo "$GH_REPO" --verify-tag --target "$TARGET" --latest --title 'v2.2.0 · Repository visibility and local work protection' --notes-file - <<'NOTES'
+          ## Personal project check-ins
+
+          - Review public repositories on first sight and track previously private repositories across renames. The CLI keeps repository access read-only.
+          - Check public visibility events during sync. Missing repositories and incomplete history remain visible in cached briefs. The public feed is delayed and bounded.
+          - Identify local commits that have no upstream comparison using cached origin references.
+          - Optionally install a per-user [macOS timer](https://github.com/ayaoayaoayao/project-hub/blob/v2.2.0/README.md#macos) for hourly checks and generic local notifications. Use only one scheduler.
+
+          Back up local state before upgrading. The first invocation that opens storage migrates version 1 to 2 by adding a coverage column. Review the initial public baseline explicitly.
+
+          [中文安装说明](https://github.com/ayaoayaoayao/project-hub/blob/v2.2.0/README.zh-CN.md#mac-单一定时任务) · [All changes](https://github.com/ayaoayaoayao/project-hub/compare/v2.1.0...v2.2.0)
+          NOTES
