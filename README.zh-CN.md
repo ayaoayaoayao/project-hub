@@ -74,6 +74,8 @@ project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLit
 
 需要修复时，按[变更交接说明](skills/change-handoff.md)限定授权范围。你可以先让独立开发会话只生成本地差异，审阅后再授权提 PR。改动生效后，回到原环境复查问题。Project Hub 不会自动启动开发会话或授予写权限。
 
+在 Mac 或 Linux 上可用[单次巡检脚本](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in)过滤重复提醒，回复时按编号重新核对。脚本需要 CLI 输出 `source=live`，定时触发和通知通道由运行环境配置。
+
 ## 安全、贡献与许可
 
 - 数据字典：[docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)

@@ -2,6 +2,8 @@
 
 ## 2.1.0
 
+- Add an optional [scheduled check-in](skills/project-hub-brief/check_in.py) that suppresses repeats and rechecks alert references without granting write access.
+
 - Document a shared [change handoff](skills/change-handoff.md) for scoped approval, independent verification and follow-up in the original environment.
 - Complete the chef’s trio with [recall](skills/project-hub-recall/SKILL.md) for resuming one project and [correct](skills/project-hub-correct/SKILL.md) for proposing safeguards after repeated incidents. Both use existing data without adding commands or tables.
 - Limit [brief](skills/project-hub-brief/SKILL.md) to one sync and at most one diagnostic on failure. Document read-only credentials and automation setup.

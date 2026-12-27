@@ -130,6 +130,8 @@ Point Antigravity, Claude Code or Codex at the committed Skill for the task. All
 
 For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choose whether a separate development session may produce a local diff or open a PR. Check the original symptom again after the change. Project Hub never grants write access or starts that session.
 
+For one Mac or Linux schedule, the [optional check-in script](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in) reports changes and rechecks a prior alert on demand. It requires live-source reporting. Configure the timer and any notifications separately.
+
 ## Security & Privacy
 
 Project Hub never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.
