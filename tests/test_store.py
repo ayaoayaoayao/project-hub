@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import sqlite3
 import stat
 import tempfile
 import unittest
 from pathlib import Path
 
 from project_hub.models import BranchFact, Decision, LocalFact, RepoFact, WorkItemFact, parse_utc
-from project_hub.store import Store
+from project_hub.store import Store, storage_contract
 
 
 class TestStore(unittest.TestCase):
@@ -19,6 +20,10 @@ class TestStore(unittest.TestCase):
             self.assertFalse(store.has_remote_sync())
             self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(store.db_path.stat().st_mode), 0o600)
+            with sqlite3.connect(store.db_path) as conn:
+                for table, expected_cols in storage_contract()["tables"].items():
+                    actual_cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+                    self.assertEqual(actual_cols, expected_cols)
 
             pr1 = WorkItemFact(
                 item_key="example/app#pr:1",

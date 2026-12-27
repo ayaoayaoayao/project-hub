@@ -97,23 +97,24 @@ Quiet (10): 8 normal repo(s) clear + 2 restricted private repo(s) metadata-only 
 
 ## Commands
 
-All commands accept `--config`, `--home`, `--lang {en,zh}`, and `--json` before or after the subcommand:
+All commands accept `--config`, `--home`, `--lang {en,zh}`, `--json` (including structured recoverable error envelopes on exit `1`), and `-v`/`--verbose` (sanitized JSONL telemetry on `stderr`, zero disk log files) before or after the subcommand:
 
 | Command | Purpose |
 |---|---|
-| `project-hub init [--output PATH]` | Create starter config outside repository (`0600`) |
+| `project-hub init [--output PATH] [--dry-run]` | Create starter config outside repository (`0600`) |
 | `project-hub doctor` | Verify Python, `gh` auth, `git`, config, and SQLite health |
+| `project-hub schema [--command NAME]` | Emit live machine-readable CLI, config, SQLite, and triage contract JSON |
 | `project-hub sync [--no-local]` | Collect remote GitHub and local Git facts into SQLite |
-| `project-hub brief [--sync] [--no-local]` | Print quiet-by-default attention brief |
-| `project-hub snooze <target> --days 7` | Temporarily suppress a repo or item until expiry/change |
-| `project-hub mute <target>` | Mute non-security alerts for a repo or item |
-| `project-hub unmute <target>` | Remove a stored decision |
-| `project-hub decide <target> --action <...>` | Record `ack`, `maintenance`, `mute`, or `snooze` with reason |
+| `project-hub brief [--sync] [--no-local]` | Print quiet-by-default attention brief (includes `next_actions` in `--json`) |
+| `project-hub snooze <target> --days 7 [--dry-run]` | Temporarily suppress a repo or item until expiry/change |
+| `project-hub mute <target> [--dry-run]` | Mute non-security alerts for a repo or item |
+| `project-hub unmute <target> [--dry-run]` | Remove a stored decision |
+| `project-hub decide <target> --action <...> [--dry-run]` | Record `ack`, `maintenance`, `mute`, or `snooze` with reason |
 | `project-hub decisions` | List active triage decisions |
 | `project-hub stats --days 30` | Query historical sync, closure, CI failure, and local drift metrics |
-| `project-hub backup <output.db>` | Create a consistent SQLite backup (`O_EXCL`, `0600`) |
+| `project-hub backup <output.db> [--dry-run]` | Create a consistent SQLite backup (`O_EXCL`, `0600`) |
 
-**Exit codes**: `0` clean, `1` configuration/CLI/storage error, `2` completed with coverage gaps (missing auth, truncated pages, unavailable remote detail, or never synced).
+**Exit codes**: `0` clean, `1` configuration/CLI/target/storage error (structured JSON when `--json` is set), `2` completed with coverage gaps (missing auth, truncated pages, unavailable remote detail, or never synced). Inspect the live contract anytime with `project-hub schema` or read [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md).
 
 ## Agent Skill Integration
 

@@ -74,6 +74,22 @@ def resolve_config_path(explicit: Path | None) -> Path | None:
     return default_path if default_path.is_file() else None
 
 
+def validate_target_key(target: str) -> str:
+    """Harden CLI target keys against agent hallucinations and control characters."""
+    if not isinstance(target, str):
+        raise ValueError("target must be a string")
+    cleaned = target.strip()
+    if not cleaned or len(cleaned) > 200:
+        raise ValueError("target must be a non-empty string up to 200 characters")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise ValueError("target must not contain control characters")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("target must not contain whitespace")
+    if ".." in cleaned or any(ch in cleaned for ch in ("?", "%", "&", ";", "\\")):
+        raise ValueError("target contains disallowed path or query characters")
+    return cleaned
+
+
 def _norm_name(name: str) -> str:
     return name.strip().lower()
 
@@ -98,6 +114,26 @@ class Thresholds:
     local_unpushed_days: int = 1
     repo_inactive_days: int = 45
     pr_stack_limit: int = 3
+
+
+def config_contract() -> dict[str, Any]:
+    """Runtime introspection contract for config.json derived directly from code."""
+    defaults = Thresholds()
+    return {
+        "env_vars": {
+            "PROJECT_HUB_CONFIG": "Optional path to config.json outside repository",
+            "PROJECT_HUB_HOME": "Optional path to private data directory outside repository",
+        },
+        "default_config_path": str(DEFAULT_CONFIG),
+        "default_home_path": str(DEFAULT_HOME),
+        "allowed_keys": sorted(ALLOWED_CONFIG_KEYS),
+        "valid_langs": sorted(VALID_LANGS),
+        "valid_modes": sorted(VALID_MODES),
+        "override_keys": sorted(ALLOWED_OVERRIDE_KEYS),
+        "thresholds": {
+            key: getattr(defaults, key) for key in sorted(ALLOWED_THRESHOLD_KEYS)
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -229,6 +265,7 @@ class AttentionItem:
     evidence: str
     risk: str
     fingerprint: str
+    next_actions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

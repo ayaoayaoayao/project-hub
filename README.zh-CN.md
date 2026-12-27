@@ -41,23 +41,24 @@ project-hub init
 
 ## 常用命令
 
-`--config`、`--home`、`--lang {en,zh}`、`--json` 均支持放在子命令之前或之后：
+`--config`、`--home`、`--lang {en,zh}`、`--json`（出错时同样返回结构化可恢复 JSON）、`-v`/`--verbose`（向 `stderr` 输出脱敏 JSONL 诊断事件，不写盘）均支持放在子命令之前或之后：
 
 ```sh
-project-hub init [--output PATH]               # 生成仓库外初始配置（0600）
-project-hub doctor                             # 检查 Python / gh / git / 配置 / 数据库
-project-hub sync [--no-local]                  # 同步远端与本地状态到 SQLite
-project-hub brief [--sync] [--no-local]        # 输出默认静音的注意力简报
-project-hub snooze <target> --days 7           # 暂缓提醒（到期或状态变化自动唤醒）
-project-hub mute <target>                      # 静音非安全类提醒
-project-hub unmute <target>                    # 取消静音或暂缓
-project-hub decide <target> --action <...>     # 记录 ack / maintenance / mute / snooze
-project-hub decisions                          # 查看当前生效中的所有决策
-project-hub stats --days 30                    # 查询历史活跃度、收尾数、CI 失败与本地未推
-project-hub backup /path/outside/repo/bak.db   # 创建一致性 SQLite 备份（独占写入 0600）
+project-hub init [--output PATH] [--dry-run]             # 生成仓库外初始配置（0600）
+project-hub doctor                                       # 检查 Python / gh / git / 配置 / 数据库
+project-hub schema [--command NAME]                      # 运行时自省：输出完整 CLI/配置/表结构契约 JSON
+project-hub sync [--no-local]                            # 同步远端与本地状态到 SQLite
+project-hub brief [--sync] [--no-local]                  # 输出默认静音的注意力简报（JSON 含 next_actions）
+project-hub snooze <target> --days 7 [--dry-run]         # 暂缓提醒（到期或状态变化自动唤醒）
+project-hub mute <target> [--dry-run]                    # 静音非安全类提醒
+project-hub unmute <target> [--dry-run]                  # 取消静音或暂缓
+project-hub decide <target> --action <...> [--dry-run]   # 记录 ack / maintenance / mute / snooze
+project-hub decisions                                    # 查看当前生效中的所有决策
+project-hub stats --days 30                              # 查询历史活跃度、收尾数、CI 失败与本地未推
+project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLite 备份（独占写入 0600）
 ```
 
-退出码：`0` 正常，`1` 参数/配置/存储错误，`2` 存在采集缺口（未认证、分页截断、详情不可用或尚未同步）。
+退出码：`0` 正常，`1` 参数/配置/目标/存储错误（传 `--json` 时返回结构化错误码与 `next_command`），`2` 存在采集缺口（未认证、分页截断、详情不可用或尚未同步）。随时可用 `project-hub schema` 查看实时契约，或阅读 [数据字典](docs/DATA_DICTIONARY.md)。
 
 ## 跨端 Agent Skill
 
@@ -65,6 +66,7 @@ project-hub backup /path/outside/repo/bak.db   # 创建一致性 SQLite 备份�
 
 ## 安全、贡献与许可
 
+- 数据字典：[docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)
 - 安全边界：[SECURITY.md](SECURITY.md) 与 [docs/decisions/](docs/decisions/)
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 开源协议：[MIT License](LICENSE)

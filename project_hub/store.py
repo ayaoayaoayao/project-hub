@@ -16,6 +16,80 @@ DB_APPLICATION_ID = 0x50485632  # "PHV2"
 DB_USER_VERSION = 1
 TSV_HEADER = "ts\ttarget\taction\treason\tsnooze_until\tevidence\n"
 CI_FAILURE_STATES = frozenset({"FAILURE", "ERROR", "TIMED_OUT"})
+DB_SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
+    "runs": ("id", "started_at", "source", "repo_count", "gap_count", "duration_ms"),
+    "repos": (
+        "full_name",
+        "repo_id",
+        "is_private",
+        "is_archived",
+        "is_fork",
+        "mode",
+        "default_branch",
+        "head_sha",
+        "ci_state",
+        "pushed_at",
+        "updated_at",
+        "open_issues_count",
+        "extra_branches_json",
+        "latest_release",
+        "url",
+        "last_synced_at",
+        "sync_gap",
+    ),
+    "work_items": (
+        "item_key",
+        "repo",
+        "kind",
+        "number",
+        "title",
+        "url",
+        "state",
+        "is_draft",
+        "author",
+        "mergeable",
+        "ci_state",
+        "head_ref",
+        "first_seen_at",
+        "updated_at",
+        "last_seen_at",
+        "closed_at",
+    ),
+    "local_state": (
+        "repo",
+        "local_path",
+        "branch",
+        "head_sha",
+        "dirty_count",
+        "untracked_count",
+        "ahead",
+        "behind",
+        "tracking",
+        "submodule_dirty",
+        "submodule_drift",
+        "last_commit_at",
+        "observed_at",
+        "sync_gap",
+    ),
+    "decisions": ("target_key", "action", "reason", "snooze_until", "fingerprint", "created_at"),
+}
+
+
+def storage_contract() -> dict[str, Any]:
+    """Runtime introspection contract for SQLite storage and append-only ledger."""
+    return {
+        "db_file": "project-hub.db",
+        "application_id": f"0x{DB_APPLICATION_ID:08X}",
+        "user_version": DB_USER_VERSION,
+        "journal_mode": "WAL",
+        "permissions": {"dir": "0700", "files": "0600"},
+        "tables": {name: list(cols) for name, cols in DB_SCHEMA_TABLES.items()},
+        "ledger": {
+            "file": "decisions.tsv",
+            "columns": TSV_HEADER.strip().split("\t"),
+            "sanitization": "strips tabs/newlines; prefixes leading =,+,-,@ with single quote",
+        },
+    }
 
 
 def _sanitize_tsv_cell(value: str | None) -> str:

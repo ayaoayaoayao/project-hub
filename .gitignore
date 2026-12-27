@@ -13,6 +13,7 @@
 !/.github/workflows/ci.yml
 !/.github/dependabot.yml
 !/docs/
+!/docs/DATA_DICTIONARY.md
 !/docs/STATUS.md
 !/docs/RELEASE.md
 !/docs/decisions/

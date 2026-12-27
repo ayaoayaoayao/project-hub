@@ -10,7 +10,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from project_hub.models import Config, ensure_outside_repo, load_config, parse_utc, resolve_config_path
+from project_hub.models import (
+    Config,
+    ensure_outside_repo,
+    load_config,
+    parse_utc,
+    resolve_config_path,
+    validate_target_key,
+)
 
 
 class TestModels(unittest.TestCase):
@@ -76,7 +83,7 @@ class TestModels(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_config(cfg_file)
 
-    def test_ensure_outside_repo_and_parse_utc(self) -> None:
+    def test_ensure_outside_repo_parse_utc_and_target_hardening(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
@@ -86,6 +93,10 @@ class TestModels(unittest.TestCase):
         self.assertEqual(parse_utc("2026-12-27T05:00:00Z"), parse_utc("2026-12-27T05:00:00+00:00"))
         with self.assertRaises(ValueError):
             parse_utc("2026-12-27T05:00:00")
+        self.assertEqual(validate_target_key("example/app#pr:1"), "example/app#pr:1")
+        for bad_target in ("", "example/app?x=1", "example/../secret", "a b", "bad\x07key", "a;rm"):
+            with self.assertRaises(ValueError):
+                validate_target_key(bad_target)
 
 
 if __name__ == "__main__":
