@@ -4,9 +4,9 @@ on:
     branches: ['publish/v2.2.0']
 permissions: {}
 jobs:
-  mac:
-    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == '0fab7a21742f900c0d6cfccf0a635c7a2fbad451' && github.run_attempt == 1
-    runs-on: macos-latest
+  plist:
+    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == 'cd194a87d919ddd112b7e179beb608b6a2e8d84f' && github.run_attempt == 1
+    runs-on: ubuntu-latest
     timeout-minutes: 6
     permissions:
       contents: read
@@ -15,7 +15,7 @@ jobs:
         with:
           ref: 0fab7a21742f900c0d6cfccf0a635c7a2fbad451
           persist-credentials: false
-      - name: Check macOS agent property list without loading it
+      - name: Check LaunchAgent metadata with Swift Foundation on Linux
         shell: bash
         run: |
           set -euo pipefail
@@ -29,11 +29,22 @@ jobs:
           with tempfile.TemporaryDirectory() as tmp:
               p = Path(tmp)/'probe.plist'
               p.write_bytes(plistlib.dumps(spec))
-              subprocess.run(['/usr/bin/plutil', '-lint', str(p)],check=True)
+              swift = """
+          import Foundation
+          let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+          let dict = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as! [String:Any]
+          precondition(dict["Label"] as? String == "local.project-hub.check-in")
+          precondition(dict["StartInterval"] as? Int == 3600)
+          precondition((dict["ProgramArguments"] as? [String])?.last == "run")
+          print("LaunchAgent parsed by Swift Foundation")
+          """
+              check = Path(tmp)/'check.swift'
+              check.write_text(swift)
+              subprocess.run(['swift', str(check), str(p)],check=True)
           PY
   release:
-    needs: mac
-    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == '0fab7a21742f900c0d6cfccf0a635c7a2fbad451' && github.run_attempt == 1
+    needs: plist
+    if: github.repository == 'ayaoayaoayao/project-hub' && github.event.before == 'cd194a87d919ddd112b7e179beb608b6a2e8d84f' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
