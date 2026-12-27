@@ -1,0 +1,42 @@
+name: Publish v2.1.0
+on:
+  push:
+    branches: ['publish/v2.1.0']
+permissions: {}
+jobs:
+  release:
+    if: github.repository_id == '1512556138' && github.event.before == '4649531f80f61e2e5215a617858b4af6bf343dda' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the verified main commit and publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: 4649531f80f61e2e5215a617858b4af6bf343dda
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/publish/v2.1.0" --jq .object.sha)" = "$GITHUB_SHA"
+          test -z "$(gh api "repos/$GH_REPO/git/matching-refs/tags/v2.1.0" --jq '.[] | select(.ref=="refs/tags/v2.1.0") | .ref')"
+          tag=$(gh api "repos/$GH_REPO/git/tags" -f tag=v2.1.0 -f type=commit -f object="$TARGET" -f message="Project Hub v2.1.0" --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f ref=refs/tags/v2.1.0 -f sha="$tag" --silent
+          gh release create v2.1.0 --repo "$GH_REPO" --verify-tag --target "$TARGET" --latest --title 'v2.1.0 · Project recall, review and scheduled check-ins' --notes-file - <<'NOTES'
+          ## What’s new
+
+          - Resume one project with [recall](https://github.com/${{ github.repository }}/blob/v2.1.0/skills/project-hub-recall/SKILL.md) or review recurring problems with [correct](https://github.com/${{ github.repository }}/blob/v2.1.0/skills/project-hub-correct/SKILL.md). Both use existing observations and keep repository access read-only.
+          - Run an optional [one-shot check-in](https://github.com/${{ github.repository }}/blob/v2.1.0/skills/project-hub-brief/SKILL.md#optional-scheduled-check-in) on macOS or Linux. It filters repeat alerts, flags changes and can recheck an earlier reference. Configure scheduling and notifications separately.
+          - Keep [change approval](https://github.com/${{ github.repository }}/blob/v2.1.0/skills/change-handoff.md) separate from inspection. Confirm the scope and verify the original symptom before closing a finding.
+
+          ## Reliability and privacy
+
+          - Live briefs use current observations. JSON identifies live versus cached data and reports local coverage. Partial GitHub responses preserve open items.
+          - Restricted repositories skip local inspection. Reports filter cached work items and local details without deleting historical data or changing backups.
+
+          The CLI keeps its existing commands, five persistent SQLite tables and zero third-party Python runtime dependencies.
+
+          **Full changelog** https://github.com/${{ github.repository }}/compare/v2.0.1...v2.1.0
+          NOTES

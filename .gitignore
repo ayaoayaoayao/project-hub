@@ -48,3 +48,4 @@
 !/tests/test_store.py
 !/tests/test_triage.py
 !/tests/test_cli.py
+!/.github/workflows/publish-v2.1.0.yml
