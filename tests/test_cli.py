@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from project_hub.cli import main
+from project_hub.models import LocalFact
 
 
 def _mock_gh(args: list[str]) -> tuple[int, str, str]:
@@ -130,6 +132,36 @@ class TestCLI(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(["backup", str(backup), "--home", str(home)], gh_runner=_mock_gh, repo_root=fake_repo), 0)
             self.assertTrue(backup.exists())
+
+    def test_live_and_cached_briefs_respect_scope_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text("{}", encoding="utf-8")
+            flags = ["--config", str(config), "--home", str(Path(tmp) / "state"), "--json"]
+
+            def read(*args: str) -> dict:
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=_mock_gh), 0)
+                return json.loads(out.getvalue())
+
+            dirty = LocalFact(repo="example/app", local_path="checkout", dirty_count=1)
+            with patch("project_hub.cli.collect_local", return_value=[dirty]):
+                self.assertEqual(read("brief", "--sync")["urgent"][0]["kind"], "local_unpushed_or_dirty")
+            self.assertFalse(read("brief", "--sync", "--no-local")["urgent"])
+            self.assertTrue(read("stats")["longest_open_items"])
+
+            config.write_text('{"restricted_repos": ["APP"]}', encoding="utf-8")
+            for args in [("brief",), ("brief", "--sync")]:
+                with patch("project_hub.local_git.resolve_local_path") as resolve:
+                    report = read(*args)
+                    resolve.assert_not_called()
+                self.assertEqual(report["local_checkouts"], 0)
+                self.assertNotIn("Check copy", str(report))
+                self.assertEqual(report["urgent"][0]["kind"], "visibility_drift")
+                stats = read("stats")
+                self.assertEqual(stats["longest_open_items"], [])
+                self.assertEqual(stats["unpushed_locals"], [])
 
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

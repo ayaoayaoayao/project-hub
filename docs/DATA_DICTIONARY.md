@@ -26,6 +26,10 @@ Auto-discovered in order: `--config` → `$PROJECT_HUB_CONFIG` → `~/.config/pr
 
 Repository name matchers accept either full `owner/name` (exact owner match) or bare `name` (case-insensitive).
 
+A live `brief --sync` evaluates only observations collected in that pass. A plain `brief` reads cached observations, which can have different ages. JSON identifies the `source` (`live` or `cache`) and `local_checkouts` (local records including failed probes). `--no-local` excludes local evidence from either report. An explicit missing `local_path` raises `local_unavailable`. Unmatched optional roots do not.
+
+Restricted repositories skip local scanning. Both `brief` and `stats` exclude their cached work items and local details using the active restrictions and stored mode. This filters output without erasing historical data or changing private backups. A repository leaving discovery no longer counts as a set of closed issues. Partial GraphQL results preserve open items and report gaps, including `branches_truncated` for incomplete branch lists.
+
 ## 2. SQLite Database (`<home>/project-hub.db`, `0600`, WAL)
 
 Header guards: `PRAGMA application_id = 0x50485632` (`PHV2`), `PRAGMA user_version = 1`. Incompatible databases fail closed.
@@ -85,9 +89,9 @@ SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerpr
   - `urgent`: `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).
   - `quick`: `pr_ready`, `pr_draft_stale`, `open_issue`, `stale_branch`, `inactive_repo`, `local_unpushed_or_dirty` (fresh unpushed-only commit).
 - **Safe local mutations (`--dry-run` & target hardening)**: all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`) accept `--dry-run` to validate inputs and paths with zero disk or SQLite writes. Target keys reject control characters, whitespace, `..`, and query/shell metacharacters (`?`, `%`, `&`, `;`, `\`).
-- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `origin_mismatch`, `local_unavailable`.
+- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`.
 - **CLI `--json` shapes**:
-  - `brief --json`: `{generated_at, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
+  - `brief --json`: `{generated_at, source, local_checkouts, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
   - `sync --json`: `{synced_at, repos, locals, gaps[]}`
   - `stats --json`: `{window_days, since, runs_count, active_repos[], open_items_count, closed_items_count, recurring_ci_failures[], longest_open_items[], inactive_repos[], unpushed_locals[]}`
   - `decisions --json`: array of `{target_key, action, reason, snooze_until, fingerprint, created_at}`
