@@ -72,6 +72,8 @@ project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLit
 
 `recall` 和 `correct` 仅作为 Agent 工作流提供，无需新增 CLI 命令。两者复用现有缓存，不触发同步，查阅项目历史前先核对受限仓库配置。
 
+需要修复时，按[变更交接说明](skills/change-handoff.md)限定授权范围。你可以先让独立开发会话只生成本地差异，审阅后再授权提 PR。改动生效后，回到原环境复查问题。Project Hub 不会自动启动开发会话或授予写权限。
+
 ## 安全、贡献与许可
 
 - 数据字典：[docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)

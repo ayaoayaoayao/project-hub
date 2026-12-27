@@ -33,4 +33,4 @@ State scope and coverage, then give these three sections, using “None” for e
 - **Rejected** — name the candidate and the reason for exclusion.
 - **Backlog** — list recurring cases better suited to a script or CI check than prose, with evidence and the missing prerequisite.
 
-Stop at the proposal. Never edit files, decisions, repositories or Skills, open PRs or post comments in this review. Wait for explicit approval of a specific change before starting separate implementation work. Submit Skill fixes in a dedicated PR separate from product features.
+Stop at the proposal. Never edit files, decisions, repositories or Skills, open PRs or post comments in this review. Use the [change handoff](../change-handoff.md) for a selected Accepted item. Require explicit approval for separate implementation work. Keep Skill fixes in a dedicated PR separate from product features.

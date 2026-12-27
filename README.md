@@ -128,6 +128,8 @@ Point Antigravity, Claude Code or Codex at the committed Skill for the task. All
 
 `recall` and `correct` run as agent workflows. They use the existing cache without syncing and check the configured restrictions before reading project history.
 
+For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choose whether a separate development session may produce a local diff or open a PR. Check the original symptom again after the change. Project Hub never grants write access or starts that session.
+
 ## Security & Privacy
 
 Project Hub never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.

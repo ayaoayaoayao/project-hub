@@ -12,7 +12,7 @@ For live CLI flags, config keys, SQLite tables, enums, and exit codes, run `proj
 | Skill metadata, relative links and explicit allowlist | Skill structure test in `tests/test_models.py` |
 | Tracked paths and known credential patterns | CI `Repository privacy guard`. Review private names, paths and data manually. |
 | Restricted repositories excluded from remote detail queries | Mocked isolation test in `tests/test_remote_github.py`. Review Skill access separately. |
-| Read-only workflows, untrusted inputs, approvals and verified claims | Manual policy below. Skill instructions require human or agent compliance. |
+| Read-only workflows, untrusted inputs, approvals and verified claims | Manual policy below and [change handoff](skills/change-handoff.md). Host permissions and GitHub credentials bound actual access. |
 
 ## Review checklist
 

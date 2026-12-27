@@ -51,4 +51,4 @@ List up to five recurring problems or causes of rollback. Cite a PR, issue or co
 
 ### Next move
 
-Give exactly one smallest concrete action with an observable success condition. If evidence is missing, make that action a targeted verification.
+Give exactly one smallest concrete action with an observable success condition. If evidence is missing, make that action a targeted verification. If it requires edits, propose the [change handoff](../change-handoff.md) as that one action. Prior session notes never authorize new edits.
