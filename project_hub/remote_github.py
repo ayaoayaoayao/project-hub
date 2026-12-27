@@ -28,6 +28,7 @@ REMOTE_GAP_CODES = (
     "remote_detail_unavailable",
     "prs_truncated",
     "issues_truncated",
+    "branches_truncated",
 )
 
 
@@ -92,7 +93,12 @@ def _discover_repos(config: Config, runner: Runner) -> tuple[list[dict[str, Any]
             return None, "remote_discovery_failed"
         if not isinstance(payload, list):
             return None, "remote_discovery_failed"
-        discovered.extend(item for item in payload if isinstance(item, dict))
+        if any(
+            not isinstance(item, dict) or not isinstance(item.get("full_name"), str) or "/" not in item["full_name"]
+            for item in payload
+        ):
+            return None, "remote_discovery_failed"
+        discovered.extend(payload)
         if len(payload) < 100:
             break
         if page == MAX_DISCOVERY_PAGES:
@@ -109,7 +115,7 @@ def _metadata_fact(raw: dict[str, Any], mode: str, *, sync_gap: str | None = Non
         is_archived=bool(raw.get("archived", False)),
         is_fork=bool(raw.get("fork", False)),
         mode=mode,
-        default_branch=raw.get("default_branch"),
+        default_branch=raw.get("default_branch") if mode == "normal" else None,
         pushed_at=raw.get("pushed_at"),
         updated_at=raw.get("updated_at"),
         open_issues_count=int(raw.get("open_issues_count") or 0),
@@ -221,8 +227,10 @@ def _extract_ci_state(node: dict[str, Any] | None) -> str | None:
 
 def _parse_pr_item(full_name: str, pr: dict[str, Any]) -> WorkItemFact:
     number = int(pr["number"])
-    commits = ((pr.get("commits") or {}).get("nodes")) or []
-    commit_node = commits[0].get("commit") if commits and isinstance(commits[0], dict) else None
+    connection = pr.get("commits")
+    commits = connection.get("nodes") if isinstance(connection, dict) else None
+    latest = commits[0] if isinstance(commits, list) and commits else None
+    commit_node = latest.get("commit") if isinstance(latest, dict) else None
     author_node = pr.get("author")
     author = author_node.get("login") if isinstance(author_node, dict) else None
     return WorkItemFact(
@@ -263,6 +271,7 @@ def _build_normal_fact(
     node: dict[str, Any],
     *,
     needs_ci_fallback: bool,
+    incomplete: bool,
     runner: Runner,
 ) -> RepoFact:
     full_name = str(node.get("nameWithOwner") or raw.get("full_name") or "")
@@ -304,13 +313,29 @@ def _build_normal_fact(
 
     latest_rel = node.get("latestRelease") if isinstance(node.get("latestRelease"), dict) else None
     release_tag = latest_rel.get("tagName") if latest_rel else None
-    open_issues_count = int(issues_conn.get("totalCount") or len(issue_nodes))
+    open_issues_count = issues_conn.get("totalCount")
+    if type(open_issues_count) is not int:
+        open_issues_count = len(issue_nodes)
 
+    # Null/error connections are unknown, never an empty set of PRs or issues.
     sync_gap: str | None = None
-    if int(prs_conn.get("totalCount") or 0) > len(pr_nodes):
-        sync_gap = "prs_truncated"
-    elif int(issues_conn.get("totalCount") or 0) > len(issue_nodes):
-        sync_gap = "issues_truncated"
+    if incomplete or (needs_ci_fallback and ci_state is None):
+        sync_gap = "remote_detail_unavailable"
+    for connection, nodes, key, expected_type, gap in (
+        (prs_conn, pr_nodes, "number", int, "prs_truncated"),
+        (issues_conn, issue_nodes, "number", int, "issues_truncated"),
+        (refs_conn, ref_nodes, "name", str, "branches_truncated"),
+    ):
+        total = connection.get("totalCount")
+        if (
+            type(total) is not int or total < len(nodes)
+            or not isinstance(connection.get("nodes"), list)
+            or any(not isinstance(item, dict) or type(item.get(key)) is not expected_type for item in nodes)
+        ):
+            sync_gap = "remote_detail_unavailable"
+            break
+        if total > len(nodes) and not sync_gap:
+            sync_gap = gap
 
     return RepoFact(
         full_name=full_name,
@@ -341,7 +366,7 @@ def _fetch_batch(
     log: EventLogger | None = None,
 ) -> tuple[list[RepoFact], list[str]]:
     query = _build_batch_query(batch)
-    _, stdout, _ = runner(["api", "graphql", "-f", f"query={query}"])
+    rc, stdout, _ = runner(["api", "graphql", "-f", f"query={query}"])
     try:
         body = json.loads(stdout)
     except json.JSONDecodeError:
@@ -358,22 +383,23 @@ def _fetch_batch(
         return facts, ["graphql_batch_failed"]
 
     forbidden_ci_aliases: set[str] = set()
+    incomplete: set[str] = set()
     error_types: dict[str, int] = {}
     errors = body.get("errors") if isinstance(body.get("errors"), list) else []
+    batch_incomplete = bool(rc and not errors)
     for err in errors:
         if not isinstance(err, dict):
+            batch_incomplete = True
             continue
         err_type = str(err.get("type") or "UNKNOWN")
         error_types[err_type] = error_types.get(err_type, 0) + 1
         path = err.get("path")
-        if (
-            err.get("type") == "FORBIDDEN"
-            and isinstance(path, list)
-            and path
-            and isinstance(path[0], str)
-            and "statusCheckRollup" in path
-        ):
+        if not isinstance(path, list) or not path or not isinstance(path[0], str) or path[0] not in data:
+            batch_incomplete = True
+        elif err_type == "FORBIDDEN" and path[1:] == ["defaultBranchRef", "target", "statusCheckRollup"]:
             forbidden_ci_aliases.add(path[0])
+        else:
+            incomplete.add(path[0])
 
     if log:
         event: dict[str, Any] = {
@@ -390,7 +416,7 @@ def _fetch_batch(
     for idx, raw in enumerate(batch):
         alias = f"r{idx}"
         node = data.get(alias)
-        if not isinstance(node, dict):
+        if not isinstance(node, dict) or str(node.get("nameWithOwner")).lower() != raw["full_name"].lower():
             facts.append(_metadata_fact(raw, "normal", sync_gap="remote_detail_unavailable"))
             continue
         facts.append(
@@ -398,6 +424,7 @@ def _fetch_batch(
                 raw,
                 node,
                 needs_ci_fallback=alias in forbidden_ci_aliases,
+                incomplete=batch_incomplete or alias in incomplete,
                 runner=runner,
             )
         )

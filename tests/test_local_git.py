@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from project_hub.local_git import collect_local, inspect_repo
-from project_hub.models import Config
+from project_hub.models import Config, RepoOverride
 
 
 def _git(cwd: Path, *args: str, allow_file_protocol: bool = False) -> str:
@@ -109,6 +109,8 @@ class TestLocalGit(unittest.TestCase):
             _init_repo_with_origin(root / "two", "example/two")
             results = collect_local(["example/one", "example/two", "example/missing"], Config(local_roots=(root,)))
             self.assertEqual([r.repo for r in results], ["example/one", "example/two"])
+            cfg = Config(repo_overrides={"example/missing": RepoOverride(local_path=str(root / "missing"))})
+            self.assertEqual(collect_local(["example/missing"], cfg)[0].sync_gap, "local_unavailable")
 
 
 if __name__ == "__main__":

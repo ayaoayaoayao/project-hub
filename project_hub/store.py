@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from project_hub.models import BranchFact, Decision, LocalFact, RepoFact, WorkItemFact, format_utc
+from project_hub.models import BranchFact, Config, Decision, LocalFact, RepoFact, WorkItemFact, format_utc
 
 DB_APPLICATION_ID = 0x50485632  # "PHV2"
 DB_USER_VERSION = 1
@@ -110,7 +110,8 @@ def _ensure_private_dir(path: Path) -> None:
 
 
 class Store:
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, *, restricted_repos: frozenset[str] = frozenset()) -> None:
+        self.restricted_repos = restricted_repos
         self.home = home.expanduser()
         _ensure_private_dir(self.home)
         self.db_path = self.home / "project-hub.db"
@@ -121,6 +122,24 @@ class Store:
         conn = sqlite3.connect(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def _restricted(self, name: str) -> bool:
+        return Config.matches(self.restricted_repos, name)
+
+    def _snapshot(self) -> sqlite3.Connection:
+        # Restrict rows before reading titles, counting, or applying LIMIT, even without a new sync.
+        conn = self._connect()
+        conn.create_function("restricted", 1, self._restricted)
+        conn.executescript("""
+            CREATE TEMP VIEW detail_repos AS
+                SELECT full_name FROM repos WHERE mode='normal' AND NOT restricted(full_name);
+            CREATE TEMP VIEW visible_items AS
+                SELECT * FROM work_items WHERE repo IN detail_repos;
+            CREATE TEMP VIEW visible_locals AS
+                SELECT * FROM local_state WHERE repo IN detail_repos;
+            BEGIN;
+        """)
         return conn
 
     def _init_db(self) -> None:
@@ -389,17 +408,13 @@ class Store:
                             (synced_at, repo.full_name),
                         )
 
-            # Reconcile deleted/archived/transferred repositories after a complete discovery pass.
+            # Loss of visibility is not evidence that any PR or issue was closed.
             if complete_discovery:
                 stored_names = [row["full_name"] for row in conn.execute("SELECT full_name FROM repos")]
                 for stale_name in stored_names:
                     if stale_name not in active_names:
                         conn.execute("DELETE FROM repos WHERE full_name=?", (stale_name,))
                         conn.execute("DELETE FROM local_state WHERE repo=?", (stale_name,))
-                        conn.execute(
-                            "UPDATE work_items SET state='closed', closed_at=? WHERE repo=? AND state='open'",
-                            (synced_at, stale_name),
-                        )
 
             cursor = conn.execute(
                 "INSERT INTO runs (started_at, source, repo_count, gap_count, duration_ms) VALUES (?, 'remote', ?, ?, ?)",
@@ -407,31 +422,22 @@ class Store:
             )
             return int(cursor.lastrowid)
 
-    def save_local(self, locals_list: list[LocalFact], synced_at: str, duration_ms: int) -> int:
+    def save_local(
+        self, locals_list: list[LocalFact], synced_at: str, duration_ms: int, *, scanned: list[str] | None = None
+    ) -> int:
         gap_count = sum(1 for item in locals_list if item.sync_gap)
         with closing(self._connect()) as conn, conn:
+            # Invalidate missing checkouts only within the attempted scan.
+            if scanned:
+                conn.executemany("DELETE FROM local_state WHERE repo=?", ((name,) for name in scanned))
             for item in locals_list:
                 conn.execute(
                     """
-                    INSERT INTO local_state (
+                    INSERT OR REPLACE INTO local_state (
                         repo, local_path, branch, head_sha, dirty_count, untracked_count,
                         ahead, behind, tracking, submodule_dirty, submodule_drift,
                         last_commit_at, observed_at, sync_gap
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(repo) DO UPDATE SET
-                        local_path=excluded.local_path,
-                        branch=excluded.branch,
-                        head_sha=excluded.head_sha,
-                        dirty_count=excluded.dirty_count,
-                        untracked_count=excluded.untracked_count,
-                        ahead=excluded.ahead,
-                        behind=excluded.behind,
-                        tracking=excluded.tracking,
-                        submodule_dirty=excluded.submodule_dirty,
-                        submodule_drift=excluded.submodule_drift,
-                        last_commit_at=excluded.last_commit_at,
-                        observed_at=excluded.observed_at,
-                        sync_gap=excluded.sync_gap
                     """,
                     (
                         item.repo,
@@ -457,10 +463,10 @@ class Store:
             return int(cursor.lastrowid)
 
     def load_state(self) -> tuple[list[RepoFact], dict[str, LocalFact], dict[str, Decision]]:
-        with closing(self._connect()) as conn:
+        with closing(self._snapshot()) as conn:
             work_by_repo: dict[str, list[WorkItemFact]] = {}
             for row in conn.execute(
-                "SELECT * FROM work_items WHERE state='open' AND kind IN ('pr', 'issue') ORDER BY item_key"
+                "SELECT * FROM visible_items WHERE state='open' AND kind IN ('pr', 'issue') ORDER BY item_key"
             ):
                 work_by_repo.setdefault(row["repo"], []).append(
                     WorkItemFact(
@@ -483,6 +489,20 @@ class Store:
 
             repos: list[RepoFact] = []
             for row in conn.execute("SELECT * FROM repos ORDER BY lower(full_name)"):
+                if row["mode"] == "restricted" or (row["mode"] == "normal" and self._restricted(row["full_name"])):
+                    repos.append(RepoFact(
+                        full_name=row["full_name"],
+                        repo_id=int(row["repo_id"]),
+                        is_private=bool(row["is_private"]),
+                        is_archived=bool(row["is_archived"]),
+                        is_fork=bool(row["is_fork"]),
+                        mode="restricted",
+                        pushed_at=row["pushed_at"],
+                        updated_at=row["updated_at"],
+                        open_issues_count=row["open_issues_count"],
+                        url=row["url"],
+                    ))
+                    continue
                 raw_branches = json.loads(row["extra_branches_json"])
                 branches = tuple(
                     BranchFact(name=b["name"], committed_at=b.get("committed_at")) for b in raw_branches
@@ -510,7 +530,7 @@ class Store:
                 )
 
             locals_map: dict[str, LocalFact] = {}
-            for row in conn.execute("SELECT * FROM local_state"):
+            for row in conn.execute("SELECT * FROM visible_locals"):
                 locals_map[row["repo"]] = LocalFact(
                     repo=row["repo"],
                     local_path=row["local_path"],
@@ -626,7 +646,7 @@ class Store:
             raise ValueError("days must be between 1 and 3650")
         cutoff = format_utc(now - timedelta(days=days))
         inactive_cutoff = format_utc(now - timedelta(days=45))
-        with closing(self._connect()) as conn:
+        with closing(self._snapshot()) as conn:
             runs_count = conn.execute(
                 "SELECT COUNT(*) FROM runs WHERE started_at >= ?", (cutoff,)
             ).fetchone()[0]
@@ -638,17 +658,17 @@ class Store:
                 )
             ]
             closed_items_count = conn.execute(
-                "SELECT COUNT(*) FROM work_items WHERE closed_at >= ? AND kind IN ('pr', 'issue')",
+                "SELECT COUNT(*) FROM visible_items WHERE closed_at >= ? AND kind IN ('pr', 'issue')",
                 (cutoff,),
             ).fetchone()[0]
             open_items_count = conn.execute(
-                "SELECT COUNT(*) FROM work_items WHERE state='open' AND kind IN ('pr', 'issue')"
+                "SELECT COUNT(*) FROM visible_items WHERE state='open' AND kind IN ('pr', 'issue')"
             ).fetchone()[0]
             recurring_ci = [
                 {"repo": row["repo"], "failures": int(row["cnt"])}
                 for row in conn.execute(
                     """
-                    SELECT repo, COUNT(*) AS cnt FROM work_items
+                    SELECT repo, COUNT(*) AS cnt FROM visible_items
                     WHERE kind='ci_failure' AND last_seen_at >= ?
                     GROUP BY repo ORDER BY cnt DESC, repo ASC
                     """,
@@ -665,7 +685,7 @@ class Store:
                 }
                 for row in conn.execute(
                     """
-                    SELECT item_key, repo, kind, title, first_seen_at FROM work_items
+                    SELECT item_key, repo, kind, title, first_seen_at FROM visible_items
                     WHERE state='open' AND kind IN ('pr', 'issue')
                     ORDER BY first_seen_at ASC LIMIT 10
                     """
@@ -676,7 +696,7 @@ class Store:
                 for row in conn.execute(
                     """
                     SELECT full_name, pushed_at FROM repos
-                    WHERE is_archived=0 AND mode='normal' AND (pushed_at IS NULL OR pushed_at < ?)
+                    WHERE is_archived=0 AND full_name IN detail_repos AND (pushed_at IS NULL OR pushed_at < ?)
                     ORDER BY COALESCE(pushed_at, '') ASC
                     """,
                     (inactive_cutoff,),
@@ -694,7 +714,7 @@ class Store:
                 for row in conn.execute(
                     """
                     SELECT repo, dirty_count, untracked_count, ahead, submodule_dirty, submodule_drift
-                    FROM local_state
+                    FROM visible_locals
                     WHERE dirty_count > 0 OR untracked_count > 0 OR COALESCE(ahead, 0) > 0
                           OR submodule_dirty > 0 OR submodule_drift > 0
                     ORDER BY repo ASC

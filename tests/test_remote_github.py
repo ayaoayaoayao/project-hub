@@ -144,6 +144,18 @@ class TestRemoteGitHub(unittest.TestCase):
         facts, gaps = collect_remote(Config(), runner=null_runner)
         self.assertEqual(facts[0].sync_gap, "remote_detail_unavailable")
 
+        node = _graphql_node("example/app")
+
+        def partial_runner(args: list[str]) -> tuple[int, str, str]:
+            if args[1] == "--hostname":
+                return 0, json.dumps([_raw_repo("example/app", 1)]), ""
+            return 0, json.dumps({"data": {"r0": node}}), ""
+
+        node["refs"]["totalCount"] += 1
+        self.assertEqual(collect_remote(Config(), runner=partial_runner)[0][0].sync_gap, "branches_truncated")
+        node["issues"] = None
+        self.assertEqual(collect_remote(Config(), runner=partial_runner)[0][0].sync_gap, "remote_detail_unavailable")
+
         # Full pages hitting MAX_DISCOVERY_PAGES must report discovery_truncated.
         full_page = [_raw_repo(f"example/r-{i}", i + 1, archived=True) for i in range(100)]
         pages_called = 0

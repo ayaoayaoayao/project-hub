@@ -263,7 +263,10 @@ def _evaluate_repo(
             if len(pr_nums) > 6:
                 nums_label += _t(lang, f" (+{len(pr_nums) - 6} more)", f" 等 {len(pr_nums)} 个")
             all_green = all(p.ci_state == "SUCCESS" for p in open_prs)
-            fp = _fingerprint("pr_stack", repo.full_name, tuple(pr_nums))
+            states = sorted(
+                (p.item_key, p.ci_state or "", p.mergeable or "", p.is_draft, p.updated_at or "") for p in open_prs
+            )
+            fp = _fingerprint("pr_stack", repo.full_name, states)
             if not _is_suppressed(item_key, repo.full_name, "pr_stack", fp, decisions, now):
                 ci_note = (
                     _t(lang, "all CI passing", "CI 全绿")
@@ -484,7 +487,8 @@ def _evaluate_repo(
 
         pr_head_refs = {pr.head_ref for pr in open_prs if pr.head_ref}
         stale_branches = []
-        for branch in repo.extra_branches:
+        # A missing PR page could contain the branch. Never suggest deletion on partial evidence.
+        for branch in (() if repo.sync_gap else repo.extra_branches):
             if branch.name in pr_head_refs:
                 continue
             age = _age_days(branch.committed_at, now)
