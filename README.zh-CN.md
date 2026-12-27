@@ -1,0 +1,70 @@
+# Project Hub
+
+**面向个人 GitHub 与本地 Git 仓库的只读「注意力防火墙（Attention Firewall）」。**
+
+[English](README.md) | 简体中文
+
+当你同时维护十几个仓库并使用多个 AI 编程工具时，真正的稀缺资源不是写代码的速度，而是**人的注意力**。Project Hub 放弃冗长的全量体检报表：平时保持静音，只在真正出现需要你拍板的风险或收尾项时给出单条可决策简报。
+
+## 核心特性
+
+- **零第三方运行时依赖**：仅需 Python 3.10+ 标准库与已登录的 [`gh`](https://cli.github.com/) CLI。
+- **两步远端采集**：1 次 REST 仓库发现 + 批量 GraphQL 查询（每批 20 仓）；仅当 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓定向回退 Actions REST 查询。
+- **结构级隐私隔离**：`restricted_repos` 在代码结构上被排除出 GraphQL 详情查询，仅保留可见性、推送时间与开放计数，不读取标题与正文。预期私有仓意外变为公开会触发**不可静音**的 `visibility_drift` 告警。
+- **并发本地 Git 检查（兼容子模块）**：只读并发检测未提交修改、未跟踪文件、未推送提交以及 Git 子模块脏状态/指针漂移，禁用 hooks、fsmonitor 与网络协议。
+- **决策记忆**：五张正规 SQLite 关系表 + 追加写 `decisions.tsv`，支持 `snooze`、`mute`、`ack` 与 `maintenance`；到期或状态变化时自动重新唤醒。
+- **严格高内聚、低耦合**：四个核心业务模块（`remote_github`、`local_git`、`store`、`triage`）彼此零互相 `import`，统一只依赖 `models.py`，并由 CI 中的 AST 测试永久守卫。
+
+## 快速开始
+
+环境要求：Python 3.10+、`git` 与已登录的 `gh`（`gh auth status`）。
+
+```sh
+# 推荐用 pipx 或 uv 安装
+pipx install .
+# 或：uv tool install .
+# 或：pip install -e .
+
+# 1. 环境体检
+project-hub doctor
+
+# 2. 零配置直接运行（中文输出）
+project-hub brief --sync --lang zh
+
+# 3. 生成仓库外初始配置（默认 ~/.config/project-hub/config.json，启动时自动发现）
+project-hub init
+```
+
+也可直接从源码运行：`python3 -B -m project_hub brief --sync --lang zh`。
+
+配置模板见 [examples/config.json](examples/config.json)，支持通过 `$PROJECT_HUB_CONFIG` / `$PROJECT_HUB_HOME` 或 `--config` / `--home` 指定仓库外路径。
+
+## 常用命令
+
+`--config`、`--home`、`--lang {en,zh}`、`--json` 均支持放在子命令之前或之后：
+
+```sh
+project-hub init [--output PATH]               # 生成仓库外初始配置（0600）
+project-hub doctor                             # 检查 Python / gh / git / 配置 / 数据库
+project-hub sync [--no-local]                  # 同步远端与本地状态到 SQLite
+project-hub brief [--sync] [--no-local]        # 输出默认静音的注意力简报
+project-hub snooze <target> --days 7           # 暂缓提醒（到期或状态变化自动唤醒）
+project-hub mute <target>                      # 静音非安全类提醒
+project-hub unmute <target>                    # 取消静音或暂缓
+project-hub decide <target> --action <...>     # 记录 ack / maintenance / mute / snooze
+project-hub decisions                          # 查看当前生效中的所有决策
+project-hub stats --days 30                    # 查询历史活跃度、收尾数、CI 失败与本地未推
+project-hub backup /path/outside/repo/bak.db   # 创建一致性 SQLite 备份（独占写入 0600）
+```
+
+退出码：`0` 正常，`1` 参数/配置/存储错误，`2` 存在采集缺口（未认证、分页截断、详情不可用或尚未同步）。
+
+## 跨端 Agent Skill
+
+[skills/project-hub-brief/SKILL.md](skills/project-hub-brief/SKILL.md) 提供可直接复用的只读简报规约（支持 Antigravity、Claude Code、Codex）：故障停线、无事一句话静音、有事输出单条可拍板清单与 `Attention` 盲区提示，严守只读红线。
+
+## 安全、贡献与许可
+
+- 安全边界：[SECURITY.md](SECURITY.md) 与 [docs/decisions/](docs/decisions/)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 开源协议：[MIT License](LICENSE)

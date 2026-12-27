@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 
-from hub.models import BranchFact, Config, RepoFact, WorkItemFact
+from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact
 
 Runner = Callable[[list[str]], tuple[int, str, str]]
 
@@ -16,6 +17,7 @@ BATCH_SIZE = 20
 MAX_DISCOVERY_PAGES = 10
 FAIL_CONCLUSIONS = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
 PENDING_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+AUTH_ERROR_HINTS = ("not logged in", "gh auth login", "http 401", "bad credentials", "authentication")
 
 
 def run_gh(args: list[str], timeout: int = 30) -> tuple[int, str, str]:
@@ -25,26 +27,45 @@ def run_gh(args: list[str], timeout: int = 30) -> tuple[int, str, str]:
             ["gh", *args],
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
         )
         return result.returncode, result.stdout, result.stderr
+    except FileNotFoundError:
+        return 127, "", "gh not installed"
     except (OSError, subprocess.SubprocessError):
         return 1, "", "gh execution failed"
 
 
-def _discover_repos(config: Config, runner: Runner) -> list[dict[str, Any]] | None:
+def _classify_gh_error(rc: int, stderr: str) -> str:
+    if rc == 127:
+        return "gh_not_installed"
+    lower = stderr.lower()
+    if any(hint in lower for hint in AUTH_ERROR_HINTS):
+        return "gh_not_authenticated"
+    return "remote_discovery_failed"
+
+
+def check_gh_status(runner: Runner = run_gh) -> tuple[bool, str]:
+    """Verify gh CLI presence and authentication without printing credentials."""
+    rc, _, stderr = runner(["api", "--hostname", "github.com", "user", "--jq", ".login"])
+    if rc == 0:
+        return True, "authenticated"
+    return False, _classify_gh_error(rc, stderr)
+
+
+def _discover_repos(config: Config, runner: Runner) -> tuple[list[dict[str, Any]] | None, str | None]:
     discovered: list[dict[str, Any]] = []
     if config.owner:
         base = f"users/{quote(config.owner, safe='')}/repos?per_page=100&sort=pushed"
     else:
         base = "user/repos?per_page=100&sort=pushed&affiliation=owner"
 
+    truncated = False
     for page in range(1, MAX_DISCOVERY_PAGES + 1):
-        rc, stdout, _ = runner([
+        rc, stdout, stderr = runner([
             "api",
             "--hostname",
             "github.com",
@@ -53,17 +74,19 @@ def _discover_repos(config: Config, runner: Runner) -> list[dict[str, Any]] | No
             f"{base}&page={page}",
         ])
         if rc != 0:
-            return None
+            return None, _classify_gh_error(rc, stderr)
         try:
             payload = json.loads(stdout)
         except json.JSONDecodeError:
-            return None
+            return None, "remote_discovery_failed"
         if not isinstance(payload, list):
-            return None
+            return None, "remote_discovery_failed"
         discovered.extend(item for item in payload if isinstance(item, dict))
         if len(payload) < 100:
             break
-    return discovered
+        if page == MAX_DISCOVERY_PAGES:
+            truncated = True
+    return discovered, ("discovery_truncated" if truncated else None)
 
 
 def _metadata_fact(raw: dict[str, Any], mode: str, *, sync_gap: str | None = None) -> RepoFact:
@@ -102,7 +125,7 @@ def _build_batch_query(batch: list[dict[str, Any]]) -> str:
             "      name\n"
             "      target { ... on Commit { oid committedDate statusCheckRollup { state } } }\n"
             "    }\n"
-            "    refs(refPrefix: \"refs/heads/\", first: 30) {\n"
+            '    refs(refPrefix: "refs/heads/", first: 30) {\n'
             "      totalCount\n"
             "      nodes { name target { ... on Commit { committedDate } } }\n"
             "    }\n"
@@ -250,7 +273,9 @@ def _build_normal_fact(
         if not isinstance(name, str) or name == default_branch:
             continue
         ref_target = ref.get("target") if isinstance(ref.get("target"), dict) else None
-        extra_branches.append(BranchFact(name=name, committed_at=ref_target.get("committedDate") if ref_target else None))
+        extra_branches.append(
+            BranchFact(name=name, committed_at=ref_target.get("committedDate") if ref_target else None)
+        )
     extra_branches.sort(key=lambda b: b.committed_at or "")
 
     prs_conn = node.get("pullRequests") if isinstance(node.get("pullRequests"), dict) else {}
@@ -350,9 +375,9 @@ def collect_remote(config: Config, runner: Runner = run_gh) -> tuple[list[RepoFa
     Restricted, muted, and archived repositories are structurally excluded from
     GraphQL detail queries so only metadata from discovery is retained.
     """
-    discovered = _discover_repos(config, runner)
+    discovered, discovery_gap = _discover_repos(config, runner)
     if discovered is None:
-        return [], ["remote_discovery_failed"]
+        return [], [discovery_gap or "remote_discovery_failed"]
 
     facts: list[RepoFact] = []
     normal_targets: list[dict[str, Any]] = []
@@ -372,7 +397,7 @@ def collect_remote(config: Config, runner: Runner = run_gh) -> tuple[list[RepoFa
             continue
         normal_targets.append(raw)
 
-    gaps: list[str] = []
+    gaps: list[str] = [discovery_gap] if discovery_gap else []
     for start in range(0, len(normal_targets), BATCH_SIZE):
         batch = normal_targets[start : start + BATCH_SIZE]
         batch_facts, batch_gaps = _fetch_batch(batch, runner)

@@ -1,6 +1,7 @@
 {
   "home": "~/.local/share/project-hub",
   "owner": null,
+  "lang": "en",
   "include_archived": false,
   "local_roots": [
     "~/Developer"
@@ -20,7 +21,6 @@
   "repo_overrides": {
     "example/core-app": {
       "local_path": "~/Developer/core-app",
-      "role": "primary",
       "pr_stale_days": 2
     }
   },
