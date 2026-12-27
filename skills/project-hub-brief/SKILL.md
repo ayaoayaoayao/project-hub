@@ -11,6 +11,8 @@ For automation (including Antigravity `/automation`), load the committed `skills
 
 ## Optional scheduled check-in
 
+On macOS the owner can opt into the [hourly LaunchAgent](mac_timer.py) described in the [README](../../README.md#macos). Use exactly one scheduler. The timer shows generic local notifications and never processes replies. Do not install or change it as part of an inspection.
+
 For one Mac or Linux timer, run the [check-in script](check_in.py) from a trusted checkout with a dedicated read-only GitHub credential. It replaces stage 1 for that run. It requires a CLI that marks live briefs with `source=live`. Run the first line on schedule and the second only when a user replies about a specific reference.
 
 ```sh

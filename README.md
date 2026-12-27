@@ -164,6 +164,16 @@ For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choos
 
 For one Mac or Linux schedule, the [optional check-in script](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in) reports changes and rechecks a prior alert on demand. It requires live-source reporting. Configure the timer and any notifications separately.
 
+## macOS
+
+Choose one scheduler. To use a per-user LaunchAgent, keep this trusted checkout in a stable location, back up existing state and configure local roots outside the repository. Sign in with a dedicated read-only gh credential available to the login session. The installer runs doctor without temporary token variables and does not reduce permissions on an existing account.
+
+```sh
+python3 -B skills/project-hub-brief/mac_timer.py install
+```
+
+The [timer](skills/project-hub-brief/mac_timer.py) runs at load and hourly during a logged-in session. Allow generic local notifications and inspect the cached `python3 -B -m project_hub brief --json` after the first run to verify local coverage. Sleep and connectivity can delay checks. Before moving or replacing the checkout, run `python3 -B skills/project-hub-brief/mac_timer.py uninstall`. Removal leaves data intact.
+
 ## Security & Privacy
 
 Project Hub never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import plistlib
 import runpy
 import tempfile
 import unittest
@@ -351,6 +352,17 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(unchanged, state)
             blocked = {**report, "gaps": ["example/app: protected_repo_missing"]}
             self.assertEqual(check_in(blocked, state, ref)[0]["review"], "incomplete")
+
+    def test_mac_timer_metadata_excludes_credentials(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "skills/project-hub-brief/mac_timer.py"
+        timer = runpy.run_path(str(script))
+        with patch.dict("os.environ", {"GH_TOKEN": "mock-only"}, clear=True), patch(
+            "shutil.which", side_effect=lambda exe: f"/bin/{exe}"
+        ):
+            spec = plistlib.loads(plistlib.dumps(timer["specification"]()))
+        self.assertNotIn("mock-only", str(spec))
+        self.assertEqual(spec["StartInterval"], 3600)
+        self.assertEqual(spec["ProgramArguments"][-2:], [str(script), "run"])
 
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
