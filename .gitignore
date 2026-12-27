@@ -11,6 +11,7 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
+!/.github/workflows/release.yml
 !/.github/dependabot.yml
 !/docs/
 !/docs/DATA_DICTIONARY.md
