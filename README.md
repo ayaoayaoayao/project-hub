@@ -73,7 +73,9 @@ Edit `local_roots`, `restricted_repos`, `expected_private`, `muted_repos`, and `
 
 ### Private repository alerts
 
-Each sync remembers private repositories by GitHub ID in the local database. If the same ID appears public later, every brief that sees it public raises an urgent `visibility_drift`, even after a rename or a gap in access. A public repository seen for the first time needs an explicit `expected_private` rule to trigger an alert.
+Each sync remembers private repositories by GitHub ID in the local database. If the same ID appears public later, every brief that sees it public raises an urgent `visibility_drift`, even after a rename or a gap in access.
+
+On the first sync, review each existing public repository once. After that, each new public ID also gets a `public_review` in the quick list unless an urgent alert already applies. This asks whether publication was intentional without assuming a prior private state. Neither alert can be muted. Confirmed IDs stay quiet about visibility across renames, and a different ID reusing a name needs its own review.
 
 Keep `owner` unset for authenticated discovery and reuse the same Project Hub home. The credential must cover new repositories. Repositories excluded from discovery (including archived ones by default) and visibility changes between scans can go undetected.
 
@@ -83,7 +85,7 @@ If a publication was intentional, verify it on GitHub, run `project-hub brief --
 project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason 'Intentional release'
 ```
 
-This only closes the local alert for that exposure. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
+This records your review locally for that repository ID. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
 
 ### Sample Output
 

@@ -41,7 +41,9 @@ project-hub init
 
 ## 新私有仓库的公开告警
 
-每次同步都会按 GitHub 仓库 ID 在本地记住见过的私有仓库。以后即使改名或暂时失去访问权限，只要再次看到同一仓库处于公开状态，简报就会持续发出紧急告警 `visibility_drift`。首次发现时就已公开的仓库，只有命中显式保护规则才会告警。
+每次同步都会按 GitHub 仓库 ID 在本地记住见过的私有仓库。以后即使改名或暂时失去访问权限，只要再次看到同一仓库处于公开状态，简报就会持续发出紧急告警 `visibility_drift`。
+
+首次同步时，请逐个核实现有公开仓库。此后每个新发现的公开仓库都会出现在待确认列表（`public_review`），即使它在两次巡检之间创建并公开。若已有紧急告警，只显示紧急告警。两种提醒都不能静音。确认后，同一仓库改名无需重复确认，同名新仓库则需要重新确认。
 
 个人账号请保持 `owner` 为空，沿用同一个 Project Hub 数据目录，并确保只读凭据能访问新仓库。未纳入巡检的仓库（默认包括归档仓库）和两次巡检之间短暂的可见性变化可能漏报。
 
@@ -51,7 +53,22 @@ project-hub init
 project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason '确认主动开源'
 ```
 
-这只解除本次本地告警，不修改 GitHub。下次同步看到它转回私有后会重新保护。`expected_private` 和 `restricted_repos` 的显式保护不能通过此操作解除。
+确认只记在本地，不修改 GitHub。下次同步看到它转回私有后会重新保护。`expected_private` 和 `restricted_repos` 的显式保护不能通过此操作解除。
+
+### 如何核实两次巡检之间的公开记录
+
+Project Hub 只读取巡检时的状态，不自动查询以下历史记录。
+
+| GitHub 记录 | 可以判断什么 | 不能判断什么 |
+|---|---|---|
+| `PublicEvent` | 仓库曾从私有变为公开，可按 `repo.id`、`actor.login` 和 `created_at` 核实仓库、操作者与时间 | 是否仍公开、是否有人下载过代码 |
+| `CreateEvent` | `payload.ref_type` 为 `repository` 时代表创建仓库，另两种取值为分支和标签 | 不能据此认定私有转公开 |
+| `PushEvent`、`ForkEvent` | 分别记录推送与派生仓库 | 不能据此认定可见性曾发生变化 |
+| 个人安全日志 `repo.access` | 仓库可见性曾发生变化，需核对操作详情和先后顺序 | 仅凭事件名不能判断变化方向 |
+
+[GitHub 事件类型](https://docs.github.com/en/rest/using-the-rest-api/github-event-types)中的 `public` 字段表示事件本身是否公开。[用户公开事件流](https://docs.github.com/en/rest/activity/events#list-public-events-for-a-user)只保留最近 30 天内最多 300 条事件，可能延迟 30 秒至 6 小时。查不到记录不能排除短暂公开。
+
+如需追溯，在 GitHub 的 Settings → Security log 中用 `repo:OWNER/REPO` 筛选，检查最近 90 天的 [repo.access](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/security-log-events#repo) 记录。参见[个人安全日志说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/reviewing-your-security-log)。
 
 ## 常用命令
 

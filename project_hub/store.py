@@ -11,7 +11,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from project_hub.models import BranchFact, Config, Decision, LocalFact, RepoFact, WorkItemFact, format_utc
+from project_hub.models import (
+    BranchFact,
+    Config,
+    Decision,
+    LocalFact,
+    RepoFact,
+    VisibilityWatch,
+    WorkItemFact,
+    format_utc,
+)
 
 DB_APPLICATION_ID = 0x50485632  # "PHV2"
 DB_USER_VERSION = 1
@@ -264,18 +273,21 @@ class Store:
                 SELECT 'private:' || repo_id, full_name, 'private_watch', 1, 'open', last_synced_at, last_synced_at
                 FROM repos WHERE is_private=1 AND repo_id>0
             """)
-            # Advance only on an observed private state. Public and missing scans preserve
-            # the same fingerprint, even if the repository changes its name.
+            # Zero means public on first observation, pending explicit review.
+            # Only a private observation can rearm a confirmed watch.
             conn.executemany(
                 """
                 INSERT INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
-                VALUES (?, ?, 'private_watch', 1, 'open', ?, ?)
+                VALUES (?, ?, 'private_watch', ?, 'open', ?, ?)
                 ON CONFLICT(item_key) DO UPDATE SET
                     repo=excluded.repo, number=work_items.number+1, last_seen_at=excluded.last_seen_at,
                     state='open', closed_at=NULL
+                WHERE excluded.number=1
                 """,
-                ((f"private:{r.repo_id}", r.full_name, synced_at, synced_at)
-                 for r in repos if r.is_private and r.repo_id > 0),
+                (
+                    (f"private:{r.repo_id}", r.full_name, int(r.is_private), synced_at, synced_at)
+                    for r in repos if r.repo_id > 0
+                ),
             )
             for repo in repos:
                 branches_payload = json.dumps(
@@ -626,14 +638,17 @@ class Store:
     def _watch_fingerprint(row: sqlite3.Row) -> str:
         return hashlib.sha256(f"{row['item_key']}:{row['number']}".encode()).hexdigest()[:12]
 
-    def public_watches(self) -> dict[int, str]:
+    def public_watches(self) -> dict[int, VisibilityWatch]:
         with closing(self._connect()) as conn:
             rows = conn.execute("""
                 SELECT r.repo_id, w.item_key, w.number FROM repos r
                 JOIN work_items w ON w.item_key='private:' || r.repo_id
                 WHERE r.is_private=0 AND w.kind='private_watch' AND w.state='open'
             """)
-            return {row["repo_id"]: self._watch_fingerprint(row) for row in rows}
+            return {
+                row["repo_id"]: VisibilityWatch(self._watch_fingerprint(row), seen_private=row["number"] > 0)
+                for row in rows
+            }
 
     def confirm_public(self, decision: Decision, evidence: str = "") -> None:
         """Close just this watch, never install a lasting suppression decision."""

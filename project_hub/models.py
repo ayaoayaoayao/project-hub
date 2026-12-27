@@ -206,6 +206,12 @@ class WorkItemFact:
 
 
 @dataclass(frozen=True)
+class VisibilityWatch:
+    fingerprint: str
+    seen_private: bool
+
+
+@dataclass(frozen=True)
 class RepoFact:
     full_name: str
     repo_id: int

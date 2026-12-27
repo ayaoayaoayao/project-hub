@@ -109,7 +109,18 @@ class TestCLI(unittest.TestCase):
                     repo_root=fake_repo,
                 )
             self.assertEqual(rc, 0)
-            self.assertEqual(len(json.loads(out.getvalue())["quick"]), 1)
+            quick = {item["kind"]: item for item in json.loads(out.getvalue())["quick"]}
+            self.assertEqual(set(quick), {"public_review", "open_issue"})
+            review = quick["public_review"]
+            self.assertEqual(review["next_actions"], [])
+            with redirect_stdout(io.StringIO()):
+                rc = main(
+                    ["decide", review["item_key"], "--action", "confirm-public", "--reason", "public by design",
+                     "--fingerprint", review["fingerprint"], "--home", str(home)],
+                    gh_runner=_mock_gh,
+                    repo_root=fake_repo,
+                )
+            self.assertEqual(rc, 0)
 
             # Mute -> decisions list -> quiet brief in Chinese -> backup.
             with redirect_stdout(io.StringIO()):
@@ -181,15 +192,28 @@ class TestCLI(unittest.TestCase):
                 return json.loads(out.getvalue())
 
             sync = ("brief", "--sync", "--no-local")
-            self.assertFalse(run(*sync)["urgent"])
+            (review,) = run(*sync)["quick"]
+            self.assertEqual(review["kind"], "public_review")
+            self.assertEqual(run("brief")["quick"], [review])
+            run("decide", review["item_key"], "--action", "confirm-public",
+                "--reason", "reviewed baseline", "--fingerprint", review["fingerprint"])
+            repo["full_name"] = "example/renamed"
+            self.assertTrue(run(*sync)["is_quiet"])
+            repo["full_name"] = "example/app"
             repo["private"] = True
             self.assertFalse(run(*sync)["urgent"])
             repo.clear()  # A missing observation must not forget the private baseline.
             self.assertFalse(run(*sync)["urgent"])
             repo.update(id=8, full_name="example/app", private=False)
-            self.assertFalse(run(*sync)["urgent"])  # Reused name, unrelated repository.
+            replacement = run(*sync)  # Reused name, unrelated repository.
+            self.assertFalse(replacement["urgent"])
+            (pending,) = replacement["quick"]
+            self.assertEqual(pending["kind"], "public_review")
+            self.assertNotEqual(pending["fingerprint"], review["fingerprint"])
             repo.update(id=7, full_name="example/renamed")
-            (alert,) = run(*sync)["urgent"]
+            exposed = run(*sync)
+            self.assertFalse(exposed["quick"])
+            (alert,) = exposed["urgent"]
             self.assertEqual(alert["kind"], "visibility_drift")
             self.assertEqual(alert["item_key"], "example/renamed#visibility")
             confirm = (
@@ -203,7 +227,7 @@ class TestCLI(unittest.TestCase):
             run(*confirm, expected=1)
             config.write_text('{"muted_repos": ["renamed"]}', encoding="utf-8")
             run(*confirm)
-            self.assertFalse(run(*sync)["urgent"])
+            self.assertTrue(run(*sync)["is_quiet"])
             repo["private"] = True
             self.assertFalse(run(*sync)["urgent"])
             repo["private"] = False
@@ -284,7 +308,8 @@ class TestCLI(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             brief_payload = json.loads(out.getvalue())
-            self.assertTrue(brief_payload["quick"][0]["next_actions"])
+            issue = next(item for item in brief_payload["quick"] if item["kind"] == "open_issue")
+            self.assertTrue(issue["next_actions"])
             events = [json.loads(line) for line in err_buf.getvalue().splitlines() if line.strip()]
             self.assertGreaterEqual(len(events), 4)
             self.assertTrue(all("ts" in ev and "event" in ev for ev in events))

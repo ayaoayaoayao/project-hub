@@ -13,6 +13,7 @@ from project_hub.models import (
     Decision,
     LocalFact,
     RepoFact,
+    VisibilityWatch,
     WorkItemFact,
     format_utc,
     parse_utc,
@@ -30,6 +31,7 @@ URGENT_KINDS = (
     "local_unpushed_or_dirty",
 )
 QUICK_KINDS = (
+    "public_review",
     "pr_ready",
     "pr_draft_stale",
     "open_issue",
@@ -47,7 +49,7 @@ def triage_contract() -> dict[str, object]:
         "levels": list(TRIAGE_LEVELS),
         "urgent_kinds": list(URGENT_KINDS),
         "quick_kinds": list(QUICK_KINDS),
-        "unmuteable_kinds": ["visibility_drift"],
+        "unmuteable_kinds": ["visibility_drift", "public_review"],
         "decision_actions": list(DECISION_ACTIONS),
         "gap_codes": list(TRIAGE_GAP_CODES),
     }
@@ -142,7 +144,7 @@ def _evaluate_repo(
     config: Config,
     now: datetime,
     lang: str,
-    watch_fingerprint: str | None,
+    watch: VisibilityWatch | None,
 ) -> tuple[list[AttentionItem], list[AttentionItem], list[str]]:
     urgent: list[AttentionItem] = []
     quick: list[AttentionItem] = []
@@ -156,8 +158,8 @@ def _evaluate_repo(
 
     # Safety override: expected-private repository became public. Never suppressible.
     pinned = config.matches(config.expected_private, repo.full_name)
-    if (pinned or watch_fingerprint) and not repo.is_private:
-        fp = watch_fingerprint or _fingerprint("visibility_drift", repo.full_name, repo.repo_id)
+    if not repo.is_private and (pinned or (watch and watch.seen_private)):
+        fp = watch.fingerprint if watch else _fingerprint("visibility_drift", repo.full_name, repo.repo_id)
         urgent.append(
             AttentionItem(
                 level="urgent",
@@ -185,6 +187,33 @@ def _evaluate_repo(
                     "高风险：可能暴露私有代码或配置",
                 ),
                 fingerprint=fp,
+                next_actions=(),
+            )
+        )
+    elif not repo.is_private and watch:
+        quick.append(
+            AttentionItem(
+                level="quick",
+                item_key=f"{repo.full_name}#visibility",
+                repo=repo.full_name,
+                kind="public_review",
+                summary=_t(
+                    lang,
+                    f"{short} is public and awaiting your review",
+                    f"{short} 当前公开，尚待你确认",
+                ),
+                recommendation=_t(
+                    lang,
+                    "Check on GitHub. Use confirm-public only if the repository should be public.",
+                    "请在 GitHub 核实。仅在确定该仓库应当公开时使用 confirm-public。",
+                ),
+                evidence=repo.url or repo.full_name,
+                risk=_t(
+                    lang,
+                    "Anyone can read the code. Previous visibility is unknown.",
+                    "任何人都可读取代码，尚无证据判断此前是否私有。",
+                ),
+                fingerprint=watch.fingerprint,
                 next_actions=(),
             )
         )
@@ -652,7 +681,7 @@ def evaluate(
     config: Config,
     now: datetime,
     *,
-    public_watches: dict[int, str] | None = None,
+    public_watches: dict[int, VisibilityWatch] | None = None,
     extra_gaps: list[str] | None = None,
     has_synced: bool = True,
     lang: str | None = None,

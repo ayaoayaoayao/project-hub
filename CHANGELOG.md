@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Request one explicit review per previously unknown public repository ID, including on the first sync. An urgent visibility alert takes precedence.
 - Remember private repositories by GitHub ID across syncs and warn on later public visibility. A local `confirm-public` decision acknowledges one intentional publication without overriding explicit protections.
 
 ## 2.1.0
