@@ -116,14 +116,21 @@ All commands accept `--config`, `--home`, `--lang {en,zh}`, `--json` (including 
 
 **Exit codes**: `0` clean, `1` configuration/CLI/target/storage error (structured JSON when `--json` is set), `2` completed with coverage gaps (missing auth, truncated pages, unavailable remote detail, or never synced). Inspect the live contract anytime with `project-hub schema` or read [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md).
 
-## Agent Skill Integration
+## Agent skills · The chef’s trio
 
-[skills/project-hub-brief/SKILL.md](skills/project-hub-brief/SKILL.md) packages a cross-agent read-only workflow compatible with Antigravity, Claude Code, and Codex:
+Point Antigravity, Claude Code or Codex at the committed Skill for the task. All three keep GitHub read-only and leave decisions to you.
 
-- **Stop-the-line gate**: runs `doctor` on failure; never fabricates repository state.
-- **Silent when calm**: stops in one sentence when `is_quiet` is true and no gaps exist.
-- **Decision-ready brief**: surfaces only items waiting on the human, each with recommendation, evidence link, risk, and a closing `Attention` line.
-- **Read-only by default**: never merges PRs, closes issues, deletes branches, or pushes code without explicit human confirmation.
+| Skill | When to use it |
+| --- | --- |
+| [brief](skills/project-hub-brief/SKILL.md) | Check across repositories. Get one quiet sentence or a list of decisions with evidence, risk and coverage gaps. |
+| [recall](skills/project-hub-recall/SKILL.md) | Resume one project after a break. Review the last 14 days by default and choose one verifiable next step. |
+| [correct](skills/project-hub-correct/SKILL.md) | Review named repositories over 30 days by default. Require two independent incidents before proposing a preventive change. |
+
+`recall` and `correct` run as agent workflows. They use the existing cache without syncing and check the configured restrictions before reading project history.
+
+For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choose whether a separate development session may produce a local diff or open a PR. Check the original symptom again after the change. Project Hub never grants write access or starts that session.
+
+For one Mac or Linux schedule, the [optional check-in script](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in) reports changes and rechecks a prior alert on demand. It requires live-source reporting. Configure the timer and any notifications separately.
 
 ## Security & Privacy
 

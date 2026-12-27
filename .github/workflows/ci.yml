@@ -69,7 +69,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only "$COMPARE_SHA"...HEAD)"
-          if printf '%s\n' "$changed" | grep -Eq '(^|/)([^/]*\.py|pyproject\.toml|examples/.*\.json)$|^\.github/workflows/'; then
+          if printf '%s\n' "$changed" | grep -Eq '(^|/)([^/]*\.py|pyproject\.toml|examples/.*\.json)$|^\.github/workflows/|^skills/|^\.gitignore$'; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
           else
             echo 'code=false' >> "$GITHUB_OUTPUT"
