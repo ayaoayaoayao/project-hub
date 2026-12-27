@@ -19,6 +19,8 @@ from project_hub.models import (
     DEFAULT_CONFIG,
     Config,
     Decision,
+    LocalFact,
+    RepoFact,
     config_contract,
     ensure_outside_repo,
     format_utc,
@@ -130,7 +132,7 @@ def _build_parser() -> tuple[_StructuredArgumentParser, dict[str, tuple[str, _St
 
     brief_cmd = _add("brief", "render quiet-by-default attention brief")
     brief_cmd.add_argument("--sync", action="store_true", help="sync before evaluating brief")
-    brief_cmd.add_argument("--no-local", action="store_true", help="skip local scanning when --sync is used")
+    brief_cmd.add_argument("--no-local", action="store_true", help="exclude local observations and skip local scanning")
 
     snooze_cmd = _add("snooze", "temporarily suppress a repo or item")
     snooze_cmd.add_argument("target", help="repo name or item key")
@@ -297,7 +299,7 @@ def _run_sync(
     include_local: bool,
     gh_runner: Callable,
     log: EventLogger | None = None,
-) -> tuple[int, int, list[str], list[str]]:
+) -> tuple[list[RepoFact], list[LocalFact], list[str]]:
     now = now_utc()
     stamp = format_utc(now)
     t0 = time.monotonic()
@@ -308,21 +310,22 @@ def _run_sync(
     if log:
         log({"event": "sync_remote", "repos": len(repos), "gaps": len(global_gaps), "duration_ms": remote_ms})
 
-    local_count = 0
-    local_gaps: list[str] = []
+    locals_list: list[LocalFact] = []
     if include_local and repos:
         t1 = time.monotonic()
-        locals_list = collect_local([r.full_name for r in repos], config, now=now, log=log)
+        targets = [r.full_name for r in repos if r.mode == "normal"]
+        locals_list = collect_local(targets, config, now=now, log=log)
         local_ms = int((time.monotonic() - t1) * 1000)
-        if locals_list:
-            store.save_local(locals_list, stamp, local_ms)
-        local_count = len(locals_list)
-        local_gaps = [f"{item.repo} (local): {item.sync_gap}" for item in locals_list if item.sync_gap]
+        store.save_local(locals_list, stamp, local_ms, scanned=targets)
         if log:
-            log({"event": "sync_local", "checkouts": local_count, "gaps": len(local_gaps), "duration_ms": local_ms})
+            log({
+                "event": "sync_local",
+                "checkouts": len(locals_list),
+                "gaps": sum(bool(item.sync_gap) for item in locals_list),
+                "duration_ms": local_ms,
+            })
 
-    all_gaps = list(global_gaps) + [f"{r.full_name}: {r.sync_gap}" for r in repos if r.sync_gap] + local_gaps
-    return len(repos), local_count, global_gaps, all_gaps
+    return repos, locals_list, global_gaps
 
 
 def _emit(payload: object, text: str, as_json: bool) -> None:
@@ -636,7 +639,7 @@ def main(
             )
 
     try:
-        store = Store(safe_home)
+        store = Store(safe_home, restricted_repos=config.restricted_repos)
     except (OSError, ValueError) as exc:
         return _emit_error(
             "store_error",
@@ -647,9 +650,12 @@ def main(
 
     try:
         if args.command == "sync":
-            repo_count, local_count, _, gaps = _run_sync(
+            repos, locals_list, gaps = _run_sync(
                 config, store, include_local=not args.no_local, gh_runner=gh_runner, log=log
             )
+            repo_count, local_count = len(repos), len(locals_list)
+            gaps.extend(f"{r.full_name}: {r.sync_gap}" for r in repos if r.sync_gap)
+            gaps.extend(f"{item.repo} (local): {item.sync_gap}" for item in locals_list if item.sync_gap)
             payload = {"synced_at": stamp, "repos": repo_count, "locals": local_count, "gaps": gaps}
             text = _t(
                 lang,
@@ -668,10 +674,16 @@ def main(
         if args.command == "brief":
             global_gaps: list[str] = []
             if args.sync:
-                _, _, global_gaps, _ = _run_sync(
+                repos, locals_list, global_gaps = _run_sync(
                     config, store, include_local=not args.no_local, gh_runner=gh_runner, log=log
                 )
-            repos, locals_map, decisions = store.load_state()
+                # A live report must never borrow missing observations from an earlier run.
+                locals_map = {item.repo: item for item in locals_list}
+                decisions = {item.target_key: item for item in store.list_decisions()}
+            else:
+                repos, locals_map, decisions = store.load_state()
+                if args.no_local:
+                    locals_map = {}
             brief = evaluate(
                 repos,
                 locals_map,
@@ -691,7 +703,10 @@ def main(
                     "silent": len(brief.silent_repos),
                     "gaps": len(brief.gaps),
                 })
-            _emit(brief_to_dict(brief), format_brief_text(brief, lang=lang), args.json)
+            payload = brief_to_dict(brief)
+            payload["source"] = "live" if args.sync else "cache"
+            payload["local_checkouts"] = len(locals_map)
+            _emit(payload, format_brief_text(brief, lang=lang), args.json)
             return 2 if brief.gaps else 0
 
         if args.command == "snooze":

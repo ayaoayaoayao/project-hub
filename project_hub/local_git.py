@@ -260,18 +260,27 @@ def collect_local(
     log: EventLogger | None = None,
 ) -> list[LocalFact]:
     targets: list[tuple[str, Path]] = []
+    missing: list[LocalFact] = []
+    stamp = now or now_utc()
     for full_name in repo_names:
+        if config.matches(config.restricted_repos, full_name):
+            continue
         path = resolve_local_path(full_name, config)
         if path is not None:
             targets.append((full_name, path))
+        elif (override := config.override_for(full_name)) and override.local_path:
+            missing.append(LocalFact(
+                repo=full_name, local_path=override.local_path,
+                observed_at=format_utc(stamp), sync_gap="local_unavailable",
+            ))
     if not targets:
         if log:
-            log({"event": "local_scan", "matched": 0, "roots": len(config.local_roots), "gaps": 0})
-        return []
-    stamp = now or now_utc()
+            log({"event": "local_scan", "matched": 0, "roots": len(config.local_roots), "gaps": len(missing)})
+        return missing
     workers = min(max_workers, len(targets))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(lambda pair: inspect_repo(pair[0], pair[1], stamp), targets))
+    results.extend(missing)
     results.sort(key=lambda item: item.repo.lower())
     if log:
         gaps = sum(1 for item in results if item.sync_gap)
