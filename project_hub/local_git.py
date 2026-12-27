@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from hub.models import Config, LocalFact, format_utc, now_utc
+from project_hub.models import Config, LocalFact, format_utc, now_utc
 
 ORIGIN_PATTERN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/|ssh://git@ssh\.github\.com:443/)"
@@ -17,6 +17,24 @@ ORIGIN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 AB_PATTERN = re.compile(r"\+(\d+)\s+-(\d+)")
+
+
+def check_git_version() -> tuple[bool, str]:
+    try:
+        res = subprocess.run(
+            ["git", "--version"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return True, res.stdout.strip()
+        return False, "git_unavailable"
+    except (OSError, subprocess.SubprocessError):
+        return False, "git_not_installed"
 
 
 def _run_git(cwd: Path, args: list[str], timeout: int = 10) -> tuple[int, str]:
@@ -83,13 +101,13 @@ def _origin_matches(local_path: Path, full_name: str) -> bool:
     match = ORIGIN_PATTERN.fullmatch(urls[0])
     if not match:
         return False
-    origin_repo = match.group(1).lower()
-    if origin_repo.endswith(".git"):
-        origin_repo = origin_repo[:-4]
+    origin_repo = match.group(1).lower().removesuffix(".git")
     return origin_repo == full_name.lower()
 
 
-def _parse_porcelain_v2(stdout: str) -> tuple[str | None, str | None, str, int | None, int | None, int, int, int, int]:
+def _parse_porcelain_v2(
+    stdout: str,
+) -> tuple[str | None, str | None, str, int | None, int | None, int, int, int, int]:
     branch: str | None = None
     head_sha: str | None = None
     tracking = "untracked"
@@ -129,7 +147,6 @@ def _parse_porcelain_v2(stdout: str) -> tuple[str | None, str | None, str, int |
             maxsplit = 8 if rec.startswith("1 ") else (9 if rec.startswith("2 ") else 10)
             fields = rec.split(" ", maxsplit)
             if rec.startswith("2 "):
-                # Rename/copy entries consume the following NUL-separated orig path.
                 idx += 1
             sub_state = fields[2] if len(fields) > 2 else "...."
             path_field = fields[-1] if fields else ""

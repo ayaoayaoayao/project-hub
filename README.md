@@ -1,73 +1,133 @@
-# Project Hub v2 · 注意力防火墙
+# Project Hub
 
-Project Hub 是面向个人 GitHub 与本地仓库的**只读注意力防火墙（Attention Firewall）**：默认静音，只把真正需要你拍板的异常与收尾项推到眼前。
+**A quiet-by-default, read-only Attention Firewall for your personal GitHub and local Git repositories.**
 
-- **零第三方运行时依赖**：仅使用 Python 3.10+ 标准库与已登录的 `gh` CLI。
-- **两步远端采集**：1 次 REST 发现 + 批量 GraphQL 查询（每批 20 仓），仅在 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓回退 Actions REST 查询。
-- **结构级隐私隔离**：`restricted_repos` 永远不会进入 GraphQL 详情查询，仅保留元信息（可见性、推送时间、开放计数）。
-- **并发本地检查**：只读并发扫描本地 Git 工作区与子模块状态（未提交、未跟踪、未推送、子模块脏状态或指针漂移）。
-- **决策记忆与降噪**：SQLite 五张关系表 + 追加写 `decisions.tsv`，支持 `snooze` / `mute` / `ack` / `maintenance`；预期私有仓意外公开**不可静音**。
+English | [简体中文](README.zh-CN.md)
 
-## 架构（高内聚、低耦合）
+When you maintain a dozen repositories across personal machines and AI coding agents, the real bottleneck is not building — it is **protecting your attention**. Project Hub replaces noisy multi-repo dashboards with a single deterministic brief that stays silent when everything is calm and surfaces only what genuinely needs a decision.
+
+## Why Project Hub?
+
+- **Zero runtime dependencies**: Python 3.10+ standard library + authenticated [`gh`](https://cli.github.com/) CLI.
+- **2-request GitHub sync**: 1 REST discovery call + 1 batched GraphQL query (20 repos per batch), with a targeted Actions REST fallback only when `statusCheckRollup` returns `FORBIDDEN`.
+- **Structural privacy isolation**: `restricted_repos` are structurally excluded from GraphQL detail queries — only visibility, push timestamp, and open count are read, never titles or content. Expected-private repositories turning public raise an **unmuteable** `visibility_drift` alert.
+- **Concurrent local Git checks (including submodules)**: Read-only scan for dirty files, untracked files, unpushed commits, and Git submodule drift/dirty state — with hooks, fsmonitor, and network protocols disabled.
+- **Decision memory**: Normalized 5-table SQLite database + append-only `decisions.tsv` supporting `snooze`, `mute`, `ack`, and `maintenance`. Snoozed items wake up automatically when expired or when their state changes.
+- **Strict High Cohesion, Low Coupling**: Four isolated core modules (`remote_github`, `local_git`, `store`, `triage`) with zero cross-imports, enforced by an AST test in CI.
+
+## Architecture
 
 ```mermaid
 flowchart TD
-    CLI["hub/cli.py (薄编排壳)"]
-    CLI --> RG["hub/remote_github.py"]
-    CLI --> LG["hub/local_git.py"]
-    CLI --> ST["hub/store.py"]
-    CLI --> TR["hub/triage.py (纯函数)"]
-    RG --> M["hub/models.py"]
+    CLI["project_hub/cli.py (thin shell)"]
+    CLI --> RG["project_hub/remote_github.py"]
+    CLI --> LG["project_hub/local_git.py"]
+    CLI --> ST["project_hub/store.py"]
+    CLI --> TR["project_hub/triage.py (pure, zero IO)"]
+    RG --> M["project_hub/models.py"]
     LG --> M
     ST --> M
     TR --> M
 ```
 
-四个核心模块彼此**零互相 `import`**，仅依赖 `hub/models.py` 中的不可变数据模型。
+## Quick Start
 
-## 快速开始
+Requires Python 3.10+, `git`, and an authenticated `gh` CLI (`gh auth status`).
 
-不需要配置文件也可直接运行（默认数据目录为 `~/.local/share/project-hub`）：
-
-```sh
-python3 -B -m hub brief --sync
-```
-
-如需指定本地代码根目录、受限仓或阈值，在**仓库外**准备配置文件（参照 [examples/config.json](examples/config.json)）：
+### Install
 
 ```sh
-python3 -B -m hub brief --sync --config ~/.config/project-hub/config.json
+# With pipx (recommended)
+pipx install .
+
+# Or with uv
+uv tool install .
+
+# Or editable install in a virtualenv
+pip install -e .
 ```
 
-常用命令（全部支持 `--json` 供脚本或 AI 智能体消费）：
+### Run (zero config required)
 
 ```sh
-python3 -B -m hub sync [--no-local]
-python3 -B -m hub brief [--sync] [--no-local] [--json]
-python3 -B -m hub snooze <target> --days 7 --reason "waiting"
-python3 -B -m hub mute <target> --reason "archive candidate"
-python3 -B -m hub unmute <target>
-python3 -B -m hub decide <target> --action maintenance --reason "stable"
-python3 -B -m hub stats --days 30 [--json]
-python3 -B -m hub backup /path/outside/repo/project-hub-backup.db
+# Check environment health
+project-hub doctor
+
+# Sync GitHub + print your attention brief
+project-hub brief --sync
+
+# Output in Chinese or structured JSON
+project-hub brief --sync --lang zh
+project-hub brief --sync --json
 ```
 
-退出码：`0` 正常，`1` 参数/配置/存储错误，`2` 存在未覆盖的采集缺口。
+### Optional Configuration
 
-## 跨端 Skill
-
-[skills/project-hub-brief/SKILL.md](skills/project-hub-brief/SKILL.md) 提供可直接复用的只读简报规约（支持 Antigravity、Claude Code、Codex）：无事停线静音，有事给出可单条拍板的建议、证据链接与风险提示；所有写操作必须经用户明确确认。
-
-## 本地检查
+Create a starter config outside the repository (`~/.config/project-hub/config.json` is auto-discovered, or override via `$PROJECT_HUB_CONFIG` / `--config`):
 
 ```sh
-python3 -B -m unittest -v
-ruff check --select F,E9 .
+project-hub init
 ```
 
-## 文档
+Edit `local_roots`, `restricted_repos`, `expected_private`, `muted_repos`, and `thresholds` (see [examples/config.json](examples/config.json)). Private config, SQLite state, and backups are always kept outside any repository working tree.
 
-- [架构决策记录 ADR 0005](docs/decisions/0005-attention-firewall.md)
-- [当前状态](docs/STATUS.md)
-- [安全边界](SECURITY.md)
-- [更新记录](CHANGELOG.md)
+### Sample Output
+
+When everything is healthy:
+
+```text
+All 12 repositories are quiet. Nothing needs your attention.
+```
+
+When action is needed:
+
+```text
+Project Hub · 2 item(s) need your attention (10 quiet)
+
+Urgent (1)
+- core-app local checkout: 2 modified, 1 unpushed commit(s)
+  Pick: Review local git status and commit or push changes | Evidence: ~/Developer/core-app | Risk: High risk: unbacked local work could be lost
+
+Quick calls (1)
+- docs-fork stale branch feat/old-draft (12d idle)
+  Pick: Delete if no longer needed, or mute this reminder | Evidence: https://github.com/example/docs-fork/branches | Risk: Low risk: leftover branch hygiene
+
+Quiet (10): 8 normal repo(s) clear + 2 restricted private repo(s) metadata-only & clean
+```
+
+## Commands
+
+All commands accept `--config`, `--home`, `--lang {en,zh}`, and `--json` before or after the subcommand:
+
+| Command | Purpose |
+|---|---|
+| `project-hub init [--output PATH]` | Create starter config outside repository (`0600`) |
+| `project-hub doctor` | Verify Python, `gh` auth, `git`, config, and SQLite health |
+| `project-hub sync [--no-local]` | Collect remote GitHub and local Git facts into SQLite |
+| `project-hub brief [--sync] [--no-local]` | Print quiet-by-default attention brief |
+| `project-hub snooze <target> --days 7` | Temporarily suppress a repo or item until expiry/change |
+| `project-hub mute <target>` | Mute non-security alerts for a repo or item |
+| `project-hub unmute <target>` | Remove a stored decision |
+| `project-hub decide <target> --action <...>` | Record `ack`, `maintenance`, `mute`, or `snooze` with reason |
+| `project-hub decisions` | List active triage decisions |
+| `project-hub stats --days 30` | Query historical sync, closure, CI failure, and local drift metrics |
+| `project-hub backup <output.db>` | Create a consistent SQLite backup (`O_EXCL`, `0600`) |
+
+**Exit codes**: `0` clean, `1` configuration/CLI/storage error, `2` completed with coverage gaps (missing auth, truncated pages, unavailable remote detail, or never synced).
+
+## Agent Skill Integration
+
+[skills/project-hub-brief/SKILL.md](skills/project-hub-brief/SKILL.md) packages a cross-agent read-only workflow compatible with Antigravity, Claude Code, and Codex:
+
+- **Stop-the-line gate**: runs `doctor` on failure; never fabricates repository state.
+- **Silent when calm**: stops in one sentence when `is_quiet` is true and no gaps exist.
+- **Decision-ready brief**: surfaces only items waiting on the human, each with recommendation, evidence link, risk, and a closing `Attention` line.
+- **Read-only by default**: never merges PRs, closes issues, deletes branches, or pushes code without explicit human confirmation.
+
+## Security & Privacy
+
+Project Hub never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.
+
+## Contributing & License
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE).

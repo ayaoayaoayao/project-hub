@@ -1,18 +1,22 @@
-"""Immutable domain models and boundary configuration parsing for Project Hub v2."""
+"""Immutable domain models and boundary configuration parsing for Project Hub."""
 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 DEFAULT_HOME = Path("~/.local/share/project-hub")
+DEFAULT_CONFIG = Path("~/.config/project-hub/config.json")
 VALID_MODES = frozenset({"normal", "restricted", "muted", "archived"})
+VALID_LANGS = frozenset({"en", "zh"})
 ALLOWED_CONFIG_KEYS = frozenset({
     "home",
     "owner",
+    "lang",
     "include_archived",
     "local_roots",
     "restricted_repos",
@@ -29,7 +33,7 @@ ALLOWED_THRESHOLD_KEYS = frozenset({
     "repo_inactive_days",
     "pr_stack_limit",
 })
-ALLOWED_OVERRIDE_KEYS = frozenset({"local_path", "role", "pr_stale_days"})
+ALLOWED_OVERRIDE_KEYS = frozenset({"local_path", "pr_stale_days"})
 
 
 def now_utc() -> datetime:
@@ -58,6 +62,16 @@ def ensure_outside_repo(path: Path, repo_root: Path) -> Path:
     if resolved == root or resolved.is_relative_to(root):
         raise ValueError(f"path must be outside repository tree: {resolved}")
     return resolved
+
+
+def resolve_config_path(explicit: Path | None) -> Path | None:
+    if explicit is not None:
+        return explicit.expanduser()
+    env_cfg = os.environ.get("PROJECT_HUB_CONFIG", "").strip()
+    if env_cfg:
+        return Path(env_cfg).expanduser()
+    default_path = DEFAULT_CONFIG.expanduser()
+    return default_path if default_path.is_file() else None
 
 
 def _norm_name(name: str) -> str:
@@ -89,7 +103,6 @@ class Thresholds:
 @dataclass(frozen=True)
 class RepoOverride:
     local_path: str | None = None
-    role: str | None = None
     pr_stale_days: int | None = None
 
 
@@ -97,6 +110,7 @@ class RepoOverride:
 class Config:
     home: Path = field(default_factory=lambda: DEFAULT_HOME.expanduser())
     owner: str | None = None
+    lang: str = "en"
     include_archived: bool = False
     local_roots: tuple[Path, ...] = ()
     restricted_repos: frozenset[str] = frozenset()
@@ -106,6 +120,8 @@ class Config:
     thresholds: Thresholds = field(default_factory=Thresholds)
 
     def __post_init__(self) -> None:
+        if self.lang not in VALID_LANGS:
+            raise ValueError(f"lang must be one of: {', '.join(sorted(VALID_LANGS))}")
         normalized_restricted = frozenset(_norm_name(name) for name in self.restricted_repos)
         normalized_expected = frozenset(_norm_name(name) for name in self.expected_private) | normalized_restricted
         normalized_muted = frozenset(_norm_name(name) for name in self.muted_repos)
@@ -239,9 +255,20 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def load_config(path: Path | None, home_override: Path | None = None) -> Config:
+def load_config(
+    path: Path | None,
+    *,
+    home_override: Path | None = None,
+    lang_override: str | None = None,
+) -> Config:
+    env_home = os.environ.get("PROJECT_HUB_HOME", "").strip()
+    resolved_env_home = Path(env_home).expanduser() if env_home else None
+
     if path is None:
-        return Config(home=(home_override or DEFAULT_HOME).expanduser())
+        return Config(
+            home=(home_override or resolved_env_home or DEFAULT_HOME).expanduser(),
+            lang=lang_override or "en",
+        )
 
     raw_text = path.expanduser().read_text(encoding="utf-8")
     raw = json.loads(raw_text, object_pairs_hook=_no_duplicate_keys)
@@ -255,6 +282,8 @@ def load_config(path: Path | None, home_override: Path | None = None) -> Config:
     home_val = raw.get("home")
     if home_override is not None:
         home = home_override.expanduser()
+    elif resolved_env_home is not None:
+        home = resolved_env_home
     elif home_val is None:
         home = DEFAULT_HOME.expanduser()
     elif isinstance(home_val, str) and home_val.strip():
@@ -265,6 +294,10 @@ def load_config(path: Path | None, home_override: Path | None = None) -> Config:
     owner = raw.get("owner")
     if owner is not None and (not isinstance(owner, str) or not owner.strip()):
         raise ValueError("owner must be a non-empty string or null")
+
+    lang_val = lang_override if lang_override is not None else raw.get("lang", "en")
+    if not isinstance(lang_val, str) or lang_val not in VALID_LANGS:
+        raise ValueError(f"lang must be one of: {', '.join(sorted(VALID_LANGS))}")
 
     include_archived = raw.get("include_archived", False)
     if type(include_archived) is not bool:
@@ -292,15 +325,11 @@ def load_config(path: Path | None, home_override: Path | None = None) -> Config:
         local_path = entry.get("local_path")
         if local_path is not None and (not isinstance(local_path, str) or not local_path.strip()):
             raise ValueError(f"invalid local_path for {repo_key}")
-        role = entry.get("role")
-        if role is not None and (not isinstance(role, str) or not role.strip()):
-            raise ValueError(f"invalid role for {repo_key}")
         pr_stale = entry.get("pr_stale_days")
         if pr_stale is not None:
             pr_stale = _parse_non_neg_int(pr_stale, f"repo_overrides.{repo_key}.pr_stale_days")
         repo_overrides[_norm_name(repo_key)] = RepoOverride(
             local_path=local_path,
-            role=role,
             pr_stale_days=pr_stale,
         )
 
@@ -322,6 +351,7 @@ def load_config(path: Path | None, home_override: Path | None = None) -> Config:
     return Config(
         home=home,
         owner=owner.strip() if owner else None,
+        lang=lang_val,
         include_archived=include_archived,
         local_roots=local_roots,
         restricted_repos=restricted,

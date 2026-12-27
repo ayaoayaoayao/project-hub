@@ -69,17 +69,20 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only "$COMPARE_SHA"...HEAD)"
-          if printf '%s\n' "$changed" | grep -Eq '(^|/)([^/]*\.py|requirements\.txt|[^/]*\.schema\.json|examples/.*\.json)$|^\.github/workflows/'; then
+          if printf '%s\n' "$changed" | grep -Eq '(^|/)([^/]*\.py|pyproject\.toml|examples/.*\.json)$|^\.github/workflows/'; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
           else
             echo 'code=false' >> "$GITHUB_OUTPUT"
           fi
-      - name: Install dependencies
+      - name: Install package and linter
         if: steps.changes.outputs.code == 'true'
-        run: python -m pip install -r requirements.txt ruff
-      - name: Run focused lint
+        run: python -m pip install -e . ruff
+      - name: Verify console entrypoint
         if: steps.changes.outputs.code == 'true'
-        run: python -m ruff check --select F,E9 .
+        run: project-hub --version
+      - name: Run lint
+        if: steps.changes.outputs.code == 'true'
+        run: python -m ruff check .
       - name: Run unit tests
         if: steps.changes.outputs.code == 'true'
         run: python -B -m unittest -v

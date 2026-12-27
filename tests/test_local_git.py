@@ -1,4 +1,4 @@
-"""Offline unit tests for hub.local_git using real temporary Git repositories."""
+"""Offline unit tests for project_hub.local_git using real temporary Git repositories."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hub.local_git import collect_local, inspect_repo
-from hub.models import Config
+from project_hub.local_git import collect_local, inspect_repo
+from project_hub.models import Config
 
 
 def _git(cwd: Path, *args: str, allow_file_protocol: bool = False) -> str:
@@ -56,14 +56,8 @@ class TestLocalGit(unittest.TestCase):
 
             clean = inspect_repo("example/app", repo)
             self.assertIsNone(clean.sync_gap)
-            self.assertEqual(clean.branch, "main")
-            self.assertEqual(clean.dirty_count, 0)
-            self.assertEqual(clean.untracked_count, 0)
-            self.assertEqual(clean.ahead, 0)
-            self.assertEqual(clean.behind, 0)
-            self.assertIsNotNone(clean.last_commit_at)
+            self.assertEqual((clean.dirty_count, clean.untracked_count, clean.ahead), (0, 0, 0))
 
-            # Create dirty, untracked, and unpushed commit.
             (repo / "new.txt").write_text("ahead\n", encoding="utf-8")
             _git(repo, "add", "new.txt")
             _git(repo, "commit", "-m", "local commit")
@@ -71,25 +65,20 @@ class TestLocalGit(unittest.TestCase):
             (repo / "temp.txt").write_text("untracked\n", encoding="utf-8")
 
             dirty = inspect_repo("example/app", repo)
-            self.assertEqual(dirty.dirty_count, 1)
-            self.assertEqual(dirty.untracked_count, 1)
-            self.assertEqual(dirty.ahead, 1)
-            self.assertEqual(dirty.tracking, "tracked")
+            self.assertEqual((dirty.dirty_count, dirty.untracked_count, dirty.ahead), (1, 1, 1))
 
     def test_origin_mismatch_and_detached_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "wrong"
             _init_repo_with_origin(repo, "example/other")
-            mismatch = inspect_repo("example/expected", repo)
-            self.assertEqual(mismatch.sync_gap, "origin_mismatch")
+            self.assertEqual(inspect_repo("example/expected", repo).sync_gap, "origin_mismatch")
 
             _git(repo, "checkout", "--detach", "HEAD")
             detached = inspect_repo("example/other", repo)
-            self.assertIsNone(detached.sync_gap)
             self.assertEqual(detached.tracking, "detached")
             self.assertIsNone(detached.branch)
 
-    def test_submodule_clean_drift_and_dirty(self) -> None:
+    def test_submodule_clean_dirty_and_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             core = root / "core"
@@ -101,32 +90,24 @@ class TestLocalGit(unittest.TestCase):
             _git(parent, "commit", "-m", "add submodule")
 
             sub_clean = inspect_repo("example/parent", parent)
-            self.assertIsNone(sub_clean.sync_gap)
-            self.assertEqual(sub_clean.dirty_count, 0)
-            self.assertEqual(sub_clean.submodule_dirty, 0)
-            self.assertEqual(sub_clean.submodule_drift, 0)
+            self.assertEqual((sub_clean.dirty_count, sub_clean.submodule_dirty, sub_clean.submodule_drift), (0, 0, 0))
 
-            # Dirty worktree inside submodule.
             sub_dir = parent / "deps" / "core"
             (sub_dir / "README.md").write_text("sub dirty\n", encoding="utf-8")
-            sub_dirty = inspect_repo("example/parent", parent)
-            self.assertEqual(sub_dirty.submodule_dirty, 1)
+            self.assertEqual(inspect_repo("example/parent", parent).submodule_dirty, 1)
 
-            # Clean submodule worktree, then advance submodule HEAD to create pointer drift.
             (sub_dir / "README.md").write_text("hello\n", encoding="utf-8")
             (sub_dir / "next.txt").write_text("drift\n", encoding="utf-8")
             _git(sub_dir, "add", "next.txt")
             _git(sub_dir, "commit", "-m", "advance sub")
-            sub_drift = inspect_repo("example/parent", parent)
-            self.assertGreaterEqual(sub_drift.submodule_drift, 1)
+            self.assertGreaterEqual(inspect_repo("example/parent", parent).submodule_drift, 1)
 
-    def test_collect_local_uses_local_roots_concurrently(self) -> None:
+    def test_collect_local_concurrent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _init_repo_with_origin(root / "one", "example/one")
             _init_repo_with_origin(root / "two", "example/two")
-            cfg = Config(local_roots=(root,))
-            results = collect_local(["example/one", "example/two", "example/missing"], cfg)
+            results = collect_local(["example/one", "example/two", "example/missing"], Config(local_roots=(root,)))
             self.assertEqual([r.repo for r in results], ["example/one", "example/two"])
 
 

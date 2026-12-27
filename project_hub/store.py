@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from hub.models import BranchFact, Decision, LocalFact, RepoFact, WorkItemFact, format_utc
+from project_hub.models import BranchFact, Decision, LocalFact, RepoFact, WorkItemFact, format_utc
 
 DB_APPLICATION_ID = 0x50485632  # "PHV2"
 DB_USER_VERSION = 1
@@ -31,10 +31,8 @@ def _ensure_private_dir(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink() or not path.is_dir():
         raise ValueError(f"home path must be a regular directory: {path}")
-    try:
+    with suppress(OSError):
         os.chmod(path, 0o700)
-    except OSError:
-        pass
 
 
 class Store:
@@ -148,13 +146,23 @@ class Store:
                     )
             elif (app_id, version) != (DB_APPLICATION_ID, DB_USER_VERSION):
                 raise ValueError("unsupported or incompatible project-hub database")
-        try:
+        with suppress(OSError):
             os.chmod(self.db_path, 0o600)
-        except OSError:
-            pass
 
-    def save_remote(self, repos: list[RepoFact], synced_at: str, duration_ms: int) -> int:
+    def has_remote_sync(self) -> bool:
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT 1 FROM runs WHERE source='remote' LIMIT 1").fetchone() is not None
+
+    def save_remote(
+        self,
+        repos: list[RepoFact],
+        synced_at: str,
+        duration_ms: int,
+        *,
+        complete_discovery: bool = True,
+    ) -> int:
         gap_count = sum(1 for r in repos if r.sync_gap)
+        active_names = {r.full_name for r in repos}
         with closing(self._connect()) as conn, conn:
             for repo in repos:
                 branches_payload = json.dumps(
@@ -208,7 +216,6 @@ class Store:
                     ),
                 )
 
-                # Upsert open PR/issue work items and reconcile closures only when sync is clean.
                 if repo.mode == "normal":
                     seen_keys: set[str] = set()
                     for item in repo.work_items:
@@ -278,9 +285,9 @@ class Store:
                             """
                             INSERT INTO work_items (
                                 item_key, repo, kind, number, title, url, state, is_draft,
-                                author, mergeable, ci_state, first_seen_at, updated_at,
+                                author, mergeable, ci_state, head_ref, first_seen_at, updated_at,
                                 last_seen_at, closed_at
-                            ) VALUES (?, ?, 'ci_failure', NULL, ?, ?, 'open', 0, NULL, NULL, ?, ?, ?, ?, NULL)
+                            ) VALUES (?, ?, 'ci_failure', NULL, ?, ?, 'open', 0, NULL, NULL, ?, NULL, ?, ?, ?, NULL)
                             ON CONFLICT(item_key) DO UPDATE SET
                                 state='open',
                                 ci_state=excluded.ci_state,
@@ -306,6 +313,18 @@ class Store:
                             WHERE repo=? AND kind='ci_failure' AND state='open'
                             """,
                             (synced_at, repo.full_name),
+                        )
+
+            # Reconcile deleted/archived/transferred repositories after a complete discovery pass.
+            if complete_discovery:
+                stored_names = [row["full_name"] for row in conn.execute("SELECT full_name FROM repos")]
+                for stale_name in stored_names:
+                    if stale_name not in active_names:
+                        conn.execute("DELETE FROM repos WHERE full_name=?", (stale_name,))
+                        conn.execute("DELETE FROM local_state WHERE repo=?", (stale_name,))
+                        conn.execute(
+                            "UPDATE work_items SET state='closed', closed_at=? WHERE repo=? AND state='open'",
+                            (synced_at, stale_name),
                         )
 
             cursor = conn.execute(
@@ -448,11 +467,33 @@ class Store:
 
         return repos, locals_map, decisions
 
-    def _append_tsv(self, ts: str, target: str, action: str, reason: str, snooze_until: str | None, evidence: str) -> None:
+    def list_decisions(self) -> list[Decision]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM decisions ORDER BY created_at DESC, target_key ASC").fetchall()
+        return [
+            Decision(
+                target_key=row["target_key"],
+                action=row["action"],
+                reason=row["reason"],
+                snooze_until=row["snooze_until"],
+                fingerprint=row["fingerprint"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    def _append_tsv(
+        self,
+        ts: str,
+        target: str,
+        action: str,
+        reason: str,
+        snooze_until: str | None,
+        evidence: str,
+    ) -> None:
         if self.tsv_path.is_symlink():
             raise ValueError("decisions.tsv must not be a symlink")
-        write_header = not self.tsv_path.exists()
-        if write_header:
+        if not self.tsv_path.exists():
             fd = os.open(self.tsv_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(TSV_HEADER)
@@ -603,7 +644,6 @@ class Store:
     def backup(self, output_path: Path) -> None:
         target = output_path.expanduser()
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Exclusive creation prevents accidentally overwriting an existing backup or symlink.
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
         try:
