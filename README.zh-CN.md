@@ -121,6 +121,19 @@ project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLit
 
 在 Mac 或 Linux 上可用[单次巡检脚本](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in)过滤重复提醒，回复时按编号重新核对。脚本需要 CLI 输出 `source=live`，定时触发和通知通道由运行环境配置。
 
+## Mac 单一定时任务
+
+如果已有本机智能体在调度巡检，请沿用它，避免重复安装。也可从固定位置的可信版本目录安装一个用户级 [LaunchAgent](skills/project-hub-brief/mac_timer.py)，无需 sudo。需要 Python 3.10+、Git 和已在该 Mac 登录的 gh。先备份旧数据库，在仓库外的配置中设置 `local_roots` 或 `repo_overrides`，检查 `owner`、只读凭据的可见范围和受限名单。
+
+```sh
+python3 -B skills/project-hub-brief/mac_timer.py install
+python3 -B -m project_hub brief --lang zh
+```
+
+安装会用定时任务的环境运行 doctor，成功后立即巡检一次，之后每小时运行。等首次巡检结束再查看缓存简报，核对 `brief --json` 的 `local_checkouts`。请允许系统通知。通知只显示通用提示，处理或确认需另行操作。睡眠、退出登录或网络不可用时无法保证准点检查。更换目录或升级之前运行 `python3 -B skills/project-hub-brief/mac_timer.py uninstall`，保留本地配置和历史。
+
+任务复用本机 gh 登录，不会把临时 `GH_TOKEN` 写入 plist，也不会自动缩小现有凭据的权限。建议使用只读账号或专用凭据。请勿将检查脚本放在他人可修改的目录。
+
 ## 安全、贡献与许可
 
 - 数据字典：[docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md)

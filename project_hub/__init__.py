@@ -1,3 +1,3 @@
 """Project Hub: Read-only Attention Firewall for personal GitHub and local Git repositories."""
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"

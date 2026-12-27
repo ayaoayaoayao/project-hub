@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.2.0
+
+- Add an optional hourly macOS LaunchAgent with generic notifications. Scope reference checks to live evidence during gaps in publication history.
 
 - Flag commits missing from cached origin references when Git cannot report an upstream comparison.
 
