@@ -37,7 +37,7 @@ QUICK_KINDS = (
     "inactive_repo",
     "local_unpushed_or_dirty",
 )
-DECISION_ACTIONS = ("ack", "maintenance", "mute", "snooze")
+DECISION_ACTIONS = ("ack", "confirm-public", "maintenance", "mute", "snooze")
 TRIAGE_GAP_CODES = ("not_synced_yet",)
 
 
@@ -142,6 +142,7 @@ def _evaluate_repo(
     config: Config,
     now: datetime,
     lang: str,
+    watch_fingerprint: str | None,
 ) -> tuple[list[AttentionItem], list[AttentionItem], list[str]]:
     urgent: list[AttentionItem] = []
     quick: list[AttentionItem] = []
@@ -154,8 +155,9 @@ def _evaluate_repo(
         gaps.append(f"{repo.full_name} (local): {local.sync_gap}")
 
     # Safety override: expected-private repository became public. Never suppressible.
-    if config.matches(config.expected_private, repo.full_name) and not repo.is_private:
-        fp = _fingerprint("visibility_drift", repo.full_name, repo.is_private)
+    pinned = config.matches(config.expected_private, repo.full_name)
+    if (pinned or watch_fingerprint) and not repo.is_private:
+        fp = watch_fingerprint or _fingerprint("visibility_drift", repo.full_name, repo.repo_id)
         urgent.append(
             AttentionItem(
                 level="urgent",
@@ -169,8 +171,12 @@ def _evaluate_repo(
                 ),
                 recommendation=_t(
                     lang,
-                    "Verify repository visibility immediately and restore private access (or update expected_private)",
-                    "立即核对仓库可见性并恢复为私有（或更新 expected_private）",
+                    "Verify visibility immediately. Restore private access or review the explicit privacy policy.",
+                    "立即核对可见性，恢复私有或检查显式隐私配置。",
+                ) if pinned else _t(
+                    lang,
+                    "Restore private access immediately. Use confirm-public only for intentional publication.",
+                    "立即核对并恢复私有。仅在确认是主动公开时使用 confirm-public。",
                 ),
                 evidence=repo.url or repo.full_name,
                 risk=_t(
@@ -646,6 +652,7 @@ def evaluate(
     config: Config,
     now: datetime,
     *,
+    public_watches: dict[int, str] | None = None,
     extra_gaps: list[str] | None = None,
     has_synced: bool = True,
     lang: str | None = None,
@@ -662,7 +669,9 @@ def evaluate(
 
     for repo in sorted(repos, key=lambda r: r.full_name.lower()):
         local = locals_map.get(repo.full_name)
-        r_urgent, r_quick, r_gaps = _evaluate_repo(repo, local, decisions, config, now, effective_lang)
+        r_urgent, r_quick, r_gaps = _evaluate_repo(
+            repo, local, decisions, config, now, effective_lang, (public_watches or {}).get(repo.repo_id)
+        )
         urgent.extend(r_urgent)
         quick.extend(r_quick)
         gaps.extend(r_gaps)

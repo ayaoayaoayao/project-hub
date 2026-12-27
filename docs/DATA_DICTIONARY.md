@@ -60,11 +60,13 @@ Header guards: `PRAGMA application_id = 0x50485632` (`PHV2`), `PRAGMA user_versi
 ### `work_items`
 | Column | Type | Notes |
 |---|---|---|
-| `item_key` | `TEXT PK` | `<repo>#pr:<n>`, `<repo>#issue:<n>`, or `<repo>#ci:<branch>:<sha7>` |
-| `repo`, `kind`, `state` | `TEXT` | `kind`: `pr` \| `issue` \| `ci_failure`; `state`: `open` \| `closed` |
-| `number`, `is_draft` | `INTEGER \| NULL` | PR/issue number; `0`/`1` draft flag |
+| `item_key` | `TEXT PK` | `<repo>#pr:<n>`, `<repo>#issue:<n>`, `<repo>#ci:<branch>:<sha7>` or `private:<repo_id>` |
+| `repo`, `kind`, `state` | `TEXT` | `kind`: `pr` \| `issue` \| `ci_failure` \| `private_watch`; `state`: `open` \| `closed` |
+| `number`, `is_draft` | `INTEGER \| NULL` | PR/issue number or private observation counter for a watch, `0`/`1` draft flag |
 | `title`, `url`, `author`, `mergeable`, `ci_state`, `head_ref` | `TEXT \| NULL` | Item attributes (`head_ref` excludes active PR branches from `stale_branch`) |
-| `first_seen_at`, `updated_at`, `last_seen_at`, `closed_at` | `TEXT \| NULL` | Lifecycle timestamps; items only close on clean sync (`sync_gap IS NULL`) |
+| `first_seen_at`, `updated_at`, `last_seen_at`, `closed_at` | `TEXT \| NULL` | Lifecycle timestamps. PRs and issues only close on clean sync (`sync_gap IS NULL`). |
+
+A `private_watch` stores the last private name and survives removal from `repos`. Sync seeds missing watches from existing private snapshots before replacing them. Each private observation advances the counter and opens the watch. Public observations keep its fingerprint stable. Watches never contribute to PR, issue or CI totals.
 
 ### `local_state`
 | Column | Type | Notes |
@@ -84,6 +86,7 @@ SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerpr
 ## 3. Agent-Native Contracts, Telemetry & Exit Codes
 
 - **Runtime schema (`project-hub schema [--command NAME]`)**: zero-I/O JSON contract derived directly from the live `argparse` tree and module contract helpers (`config_contract`, `storage_contract`, `triage_contract`).
+- `confirm-public` requires an unpinned `owner/repo#visibility` target, its current alert fingerprint and a nonblank reason. It closes that watch and appends to the ledger without creating an active decision. Dry runs validate inputs and configuration only.
 - **Decision `action`**: `snooze` (active until `snooze_until` unless fingerprint changes), `mute` (suppresses non-security alerts), `ack` (suppresses while `fingerprint` matches), `maintenance` (suppresses `inactive_repo` and `stale_branch` only).
 - **Attention `level` & `kind`**:
   - `urgent`: `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).

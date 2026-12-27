@@ -163,6 +163,55 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(stats["longest_open_items"], [])
                 self.assertEqual(stats["unpushed_locals"], [])
 
+    def test_private_watch_follows_identity_and_confirmation_is_one_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text('{"muted_repos": ["app", "renamed"]}', encoding="utf-8")
+            flags = ["--config", str(config), "--home", str(Path(tmp) / "state"), "--json"]
+            repo = {"id": 7, "full_name": "example/app", "private": False}
+
+            def runner(args):
+                self.assertIn("GET", args)
+                return 0, json.dumps([repo] if repo else []), ""
+
+            def run(*args, expected=0):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=runner), expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            sync = ("brief", "--sync", "--no-local")
+            self.assertFalse(run(*sync)["urgent"])
+            repo["private"] = True
+            self.assertFalse(run(*sync)["urgent"])
+            repo.clear()  # A missing observation must not forget the private baseline.
+            self.assertFalse(run(*sync)["urgent"])
+            repo.update(id=8, full_name="example/app", private=False)
+            self.assertFalse(run(*sync)["urgent"])  # Reused name, unrelated repository.
+            repo.update(id=7, full_name="example/renamed")
+            (alert,) = run(*sync)["urgent"]
+            self.assertEqual(alert["kind"], "visibility_drift")
+            self.assertEqual(alert["item_key"], "example/renamed#visibility")
+            confirm = (
+                "decide", alert["item_key"], "--action", "confirm-public",
+                "--reason", "intentional release", "--fingerprint", alert["fingerprint"],
+            )
+            run(*confirm, "--dry-run")
+            self.assertEqual(run("brief")["urgent"], [alert])
+            self.assertEqual(run(*sync)["urgent"], [alert])
+            config.write_text('{"restricted_repos": ["renamed"]}', encoding="utf-8")
+            run(*confirm, expected=1)
+            config.write_text('{"muted_repos": ["renamed"]}', encoding="utf-8")
+            run(*confirm)
+            self.assertFalse(run(*sync)["urgent"])
+            repo["private"] = True
+            self.assertFalse(run(*sync)["urgent"])
+            repo["private"] = False
+            (new_alert,) = run(*sync)["urgent"]
+            self.assertNotEqual(new_alert["fingerprint"], alert["fingerprint"])
+            run(*confirm, expected=1)
+            self.assertEqual(run("brief")["urgent"], [new_alert])
+
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

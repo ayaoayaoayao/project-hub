@@ -71,6 +71,20 @@ project-hub init
 
 Edit `local_roots`, `restricted_repos`, `expected_private`, `muted_repos`, and `thresholds` (see [examples/config.json](examples/config.json)). Private config, SQLite state, and backups are always kept outside any repository working tree.
 
+### Private repository alerts
+
+Each sync remembers private repositories by GitHub ID in the local database. If the same ID appears public later, every brief that sees it public raises an urgent `visibility_drift`, even after a rename or a gap in access. A public repository seen for the first time needs an explicit `expected_private` rule to trigger an alert.
+
+Keep `owner` unset for authenticated discovery and reuse the same Project Hub home. The credential must cover new repositories. Repositories excluded from discovery (including archived ones by default) and visibility changes between scans can go undetected.
+
+If a publication was intentional, verify it on GitHub, run `project-hub brief --sync --json` and use that alert's exact target and fingerprint:
+
+```sh
+project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason 'Intentional release'
+```
+
+This only closes the local alert for that exposure. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
+
 ### Sample Output
 
 When everything is healthy:
@@ -109,7 +123,7 @@ All commands accept `--config`, `--home`, `--lang {en,zh}`, `--json` (including 
 | `project-hub snooze <target> --days 7 [--dry-run]` | Temporarily suppress a repo or item until expiry/change |
 | `project-hub mute <target> [--dry-run]` | Mute non-security alerts for a repo or item |
 | `project-hub unmute <target> [--dry-run]` | Remove a stored decision |
-| `project-hub decide <target> --action <...> [--dry-run]` | Record `ack`, `maintenance`, `mute`, or `snooze` with reason |
+| `project-hub decide <target> --action <...> [--dry-run]` | Record `ack`, `maintenance`, `mute`, `snooze`, or `confirm-public` with reason |
 | `project-hub decisions` | List active triage decisions |
 | `project-hub stats --days 30` | Query historical sync, closure, CI failure, and local drift metrics |
 | `project-hub backup <output.db> [--dry-run]` | Create a consistent SQLite backup (`O_EXCL`, `0600`) |

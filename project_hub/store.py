@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -257,6 +258,25 @@ class Store:
         gap_count = sum(1 for r in repos if r.sync_gap)
         active_names = {r.full_name for r in repos}
         with closing(self._connect()) as conn, conn:
+            # Seed from pre-upgrade snapshots before overwriting or pruning them.
+            conn.execute("""
+                INSERT OR IGNORE INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
+                SELECT 'private:' || repo_id, full_name, 'private_watch', 1, 'open', last_synced_at, last_synced_at
+                FROM repos WHERE is_private=1 AND repo_id>0
+            """)
+            # Advance only on an observed private state. Public and missing scans preserve
+            # the same fingerprint, even if the repository changes its name.
+            conn.executemany(
+                """
+                INSERT INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
+                VALUES (?, ?, 'private_watch', 1, 'open', ?, ?)
+                ON CONFLICT(item_key) DO UPDATE SET
+                    repo=excluded.repo, number=work_items.number+1, last_seen_at=excluded.last_seen_at,
+                    state='open', closed_at=NULL
+                """,
+                ((f"private:{r.repo_id}", r.full_name, synced_at, synced_at)
+                 for r in repos if r.is_private and r.repo_id > 0),
+            )
             for repo in repos:
                 branches_payload = json.dumps(
                     [{"name": b.name, "committed_at": b.committed_at} for b in repo.extra_branches],
@@ -601,6 +621,41 @@ class Store:
         ])
         with self.tsv_path.open("a", encoding="utf-8") as stream:
             stream.write(row + "\n")
+
+    @staticmethod
+    def _watch_fingerprint(row: sqlite3.Row) -> str:
+        return hashlib.sha256(f"{row['item_key']}:{row['number']}".encode()).hexdigest()[:12]
+
+    def public_watches(self) -> dict[int, str]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("""
+                SELECT r.repo_id, w.item_key, w.number FROM repos r
+                JOIN work_items w ON w.item_key='private:' || r.repo_id
+                WHERE r.is_private=0 AND w.kind='private_watch' AND w.state='open'
+            """)
+            return {row["repo_id"]: self._watch_fingerprint(row) for row in rows}
+
+    def confirm_public(self, decision: Decision, evidence: str = "") -> None:
+        """Close just this watch, never install a lasting suppression decision."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # Reject ambiguous names left by a partial discovery during a rename.
+            watch = conn.execute(
+                """
+                SELECT w.item_key, w.number FROM repos r
+                JOIN work_items w ON w.item_key='private:' || r.repo_id
+                WHERE r.full_name=? AND r.is_private=0 AND w.kind='private_watch' AND w.state='open'
+                  AND NOT EXISTS (SELECT 1 FROM repos a WHERE a.repo_id=r.repo_id AND a.full_name<>r.full_name)
+                """,
+                (decision.target_key.removesuffix("#visibility"),),
+            ).fetchone()
+            if not watch or self._watch_fingerprint(watch) != decision.fingerprint:
+                raise ValueError("no matching public exposure in the current snapshot")
+            conn.execute(
+                "UPDATE work_items SET state='closed', closed_at=? WHERE item_key=?",
+                (decision.created_at, watch["item_key"]),
+            )
+            self._append_tsv(decision.created_at, decision.target_key, "confirm-public", decision.reason, None, evidence)
 
     def set_decision(self, decision: Decision, evidence: str = "") -> None:
         with closing(self._connect()) as conn, conn:

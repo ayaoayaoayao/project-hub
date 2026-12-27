@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -31,7 +32,7 @@ from project_hub.models import (
 )
 from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_remote, run_gh
 from project_hub.store import Store, storage_contract
-from project_hub.triage import brief_to_dict, evaluate, format_brief_text, triage_contract
+from project_hub.triage import DECISION_ACTIONS, brief_to_dict, evaluate, format_brief_text, triage_contract
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EventLogger = Callable[[dict[str, Any]], None]
@@ -154,13 +155,13 @@ def _build_parser() -> tuple[_StructuredArgumentParser, dict[str, tuple[str, _St
     decide_cmd.add_argument("target", help="repo name or item key")
     decide_cmd.add_argument(
         "--action",
-        choices=["ack", "maintenance", "mute", "snooze"],
+        choices=DECISION_ACTIONS,
         required=True,
         help="decision action",
     )
     decide_cmd.add_argument("--days", type=int, default=7, help="days when action=snooze")
     decide_cmd.add_argument("--reason", required=True, help="reason recorded in decisions ledger")
-    decide_cmd.add_argument("--fingerprint", default=None, help="optional fingerprint for ack/snooze")
+    decide_cmd.add_argument("--fingerprint", default=None, help="required for confirm-public, optional for ack/snooze")
     decide_cmd.add_argument("--evidence", default="", help="optional evidence link or note")
     decide_cmd.add_argument("--dry-run", action="store_true", help="validate inputs without modifying local state")
 
@@ -531,6 +532,21 @@ def main(
                 as_json=args.json,
                 next_command="project-hub brief --json",
             )
+        if args.command == "decide" and args.action == "confirm-public":
+            if (
+                not re.fullmatch(r"[^/#]+/[^/#]+#visibility", clean_target)
+                or not re.fullmatch(r"[0-9a-f]{12}", args.fingerprint or "")
+                or not args.reason.strip()
+            ):
+                return _emit_error(
+                    "invalid_input", "confirm-public requires owner/repo#visibility, a fingerprint and a reason",
+                    as_json=args.json, next_command="project-hub brief --sync --json",
+                )
+            if config.matches(config.expected_private, clean_target.removesuffix("#visibility")):
+                return _emit_error(
+                    "invalid_input", "cannot override expected_private or restricted_repos",
+                    as_json=args.json,
+                )
         if args.dry_run:
             if args.command == "snooze":
                 if args.days < 1:
@@ -690,6 +706,7 @@ def main(
                 decisions,
                 config,
                 now,
+                public_watches=store.public_watches(),
                 extra_gaps=global_gaps,
                 has_synced=store.has_remote_sync(),
                 lang=lang,
@@ -764,7 +781,10 @@ def main(
                 fingerprint=args.fingerprint,
                 created_at=stamp,
             )
-            store.set_decision(decision, evidence=args.evidence)
+            if args.action == "confirm-public":
+                store.confirm_public(decision, evidence=args.evidence)
+            else:
+                store.set_decision(decision, evidence=args.evidence)
             _emit(
                 {"target": clean_target, "action": args.action, "snooze_until": until, "dry_run": False},
                 _t(lang, f"recorded {args.action} for {clean_target}", f"已为 {clean_target} 记录 {args.action}"),

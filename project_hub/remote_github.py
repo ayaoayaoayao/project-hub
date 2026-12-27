@@ -94,7 +94,12 @@ def _discover_repos(config: Config, runner: Runner) -> tuple[list[dict[str, Any]
         if not isinstance(payload, list):
             return None, "remote_discovery_failed"
         if any(
-            not isinstance(item, dict) or not isinstance(item.get("full_name"), str) or "/" not in item["full_name"]
+            not isinstance(item, dict)
+            or not isinstance(item.get("full_name"), str)
+            or "/" not in item["full_name"]
+            or type(item.get("id")) is not int
+            or item["id"] <= 0
+            or not isinstance(item.get("private"), bool)
             for item in payload
         ):
             return None, "remote_discovery_failed"
@@ -110,8 +115,8 @@ def _metadata_fact(raw: dict[str, Any], mode: str, *, sync_gap: str | None = Non
     full_name = str(raw.get("full_name") or "")
     return RepoFact(
         full_name=full_name,
-        repo_id=int(raw.get("id") or 0),
-        is_private=bool(raw.get("private", False)),
+        repo_id=raw["id"],
+        is_private=raw["private"],
         is_archived=bool(raw.get("archived", False)),
         is_fork=bool(raw.get("fork", False)),
         mode=mode,
@@ -132,7 +137,6 @@ def _build_batch_query(batch: list[dict[str, Any]]) -> str:
         parts.append(
             f"  r{idx}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n"
             "    nameWithOwner\n"
-            "    isPrivate\n"
             "    isArchived\n"
             "    isFork\n"
             "    pushedAt\n"
@@ -339,8 +343,8 @@ def _build_normal_fact(
 
     return RepoFact(
         full_name=full_name,
-        repo_id=int(raw.get("id") or 0),
-        is_private=bool(node.get("isPrivate", raw.get("private", False))),
+        repo_id=raw["id"],
+        is_private=raw["private"],
         is_archived=bool(node.get("isArchived", raw.get("archived", False))),
         is_fork=bool(node.get("isFork", raw.get("fork", False))),
         mode="normal",

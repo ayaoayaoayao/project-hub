@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Remember private repositories by GitHub ID across syncs and warn on later public visibility. A local `confirm-public` decision acknowledges one intentional publication without overriding explicit protections.
+
 ## 2.1.0
 
 - Add an optional [scheduled check-in](skills/project-hub-brief/check_in.py) that suppresses repeats and rechecks alert references without granting write access.

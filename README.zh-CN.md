@@ -39,6 +39,20 @@ project-hub init
 
 配置模板见 [examples/config.json](examples/config.json)，支持通过 `$PROJECT_HUB_CONFIG` / `$PROJECT_HUB_HOME` 或 `--config` / `--home` 指定仓库外路径。
 
+## 新私有仓库的公开告警
+
+每次同步都会按 GitHub 仓库 ID 在本地记住见过的私有仓库。以后即使改名或暂时失去访问权限，只要再次看到同一仓库处于公开状态，简报就会持续发出紧急告警 `visibility_drift`。首次发现时就已公开的仓库，只有命中显式保护规则才会告警。
+
+个人账号请保持 `owner` 为空，沿用同一个 Project Hub 数据目录，并确保只读凭据能访问新仓库。未纳入巡检的仓库（默认包括归档仓库）和两次巡检之间短暂的可见性变化可能漏报。
+
+若确实是主动公开，先在 GitHub 核实，再运行 `project-hub brief --sync --json`，用本次告警的目标和指纹确认：
+
+```sh
+project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason '确认主动开源'
+```
+
+这只解除本次本地告警，不修改 GitHub。下次同步看到它转回私有后会重新保护。`expected_private` 和 `restricted_repos` 的显式保护不能通过此操作解除。
+
 ## 常用命令
 
 `--config`、`--home`、`--lang {en,zh}`、`--json`（出错时同样返回结构化可恢复 JSON）、`-v`/`--verbose`（向 `stderr` 输出脱敏 JSONL 诊断事件，不写盘）均支持放在子命令之前或之后：
@@ -52,7 +66,7 @@ project-hub brief [--sync] [--no-local]                  # 输出默认静音的
 project-hub snooze <target> --days 7 [--dry-run]         # 暂缓提醒（到期或状态变化自动唤醒）
 project-hub mute <target> [--dry-run]                    # 静音非安全类提醒
 project-hub unmute <target> [--dry-run]                  # 取消静音或暂缓
-project-hub decide <target> --action <...> [--dry-run]   # 记录 ack / maintenance / mute / snooze
+project-hub decide <target> --action <...> [--dry-run]   # 记录 ack / maintenance / mute / snooze / confirm-public
 project-hub decisions                                    # 查看当前生效中的所有决策
 project-hub stats --days 30                              # 查询历史活跃度、收尾数、CI 失败与本地未推
 project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLite 备份（独占写入 0600）
