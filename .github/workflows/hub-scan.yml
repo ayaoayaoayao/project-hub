@@ -1,0 +1,62 @@
+name: Project Hub daily
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 0 * * *'
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: project-hub-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.private == true &&
+      vars.HUB_REPOSITORY_ID == github.repository_id &&
+      (github.event_name == 'workflow_dispatch' || vars.HUB_DAILY == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: hub-scan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Load previous private evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B cloud_scan.py previous
+      - name: Read-only installation token for regular repositories
+        id: app
+        if: vars.HUB_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HUB_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+          permission-actions: read
+          permission-issues: read
+          permission-pull-requests: read
+      - name: Collect remote evidence and publish the alias-only summary
+        id: report
+        env:
+          HUB_TARGETS: ${{ secrets.HUB_TARGETS }}
+          HUB_READ: ${{ vars.HUB_APP_CLIENT_ID == '' && secrets.HUB_READ || steps.app.outputs.token }}
+          HUB_METADATA: ${{ secrets.HUB_METADATA }}
+        run: python -B cloud_scan.py scan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hub-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Signal incomplete core coverage after archiving
+        if: steps.report.outputs.partial == 'true'
+        run: exit 2

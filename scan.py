@@ -1,6 +1,7 @@
 """Collect only PR numbers from explicitly approved GitHub repositories."""
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -14,10 +15,11 @@ def now():
     return datetime.now(timezone.utc).replace(microsecond=0)
 
 
-def get(endpoint, fields):
+def get(endpoint, fields, *, token=None):
     response = subprocess.run(
         ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint,
-         "--jq", fields], timeout=45, capture_output=True, text=True, check=True)
+         "--jq", fields], timeout=45, capture_output=True, text=True, check=True,
+        env=None if token is None else {**os.environ, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1"})
     return json.loads(response.stdout, object_pairs_hook=unique)
 
 

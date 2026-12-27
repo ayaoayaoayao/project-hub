@@ -113,6 +113,13 @@ const [search, attention, visibility, profile] = filters.querySelectorAll('input
 const projects = Array.from(document.querySelectorAll('#project-list > li'));
 const count = document.getElementById('project-count');
 const empty = document.getElementById('project-empty');
+for (const stamp of document.querySelectorAll('[data-snapshot]')) {
+  const age = Date.now() - Date.parse(stamp.dataset.snapshot);
+  if (age < 0 || age > 86400000) {
+    stamp.textContent += age < 0 ? ' · 请检查系统时间' : ' · 超过 24 小时，请刷新';
+    stamp.classList.add('badge', 'P1');
+  }
+}
 function applyFilters() {
   const query = search.value.trim().toLowerCase();
   let visible = 0;
@@ -366,6 +373,32 @@ def _brief(summary, brief, names):
     return "".join(blocks)
 
 
+def _archive_context(summary):
+    if "archive_origin" not in summary:
+        return ""
+    stamp = escape(summary["reference_at"])
+    origin, generated = escape(summary["archive_origin"]), escape(summary["archive_at"])
+    rows = [f'<p data-snapshot="{stamp}">{origin}快照 · 离线归档 · 看板生成于 {generated}</p>']
+    sync = summary.get("archive_sync")
+    if sync:
+        label = 'class="badge P1"' if sync["failed"] or sync["expired"] else 'class="quiet"'
+        rows.append(f'<p {label}>同步于 {escape(sync["at"])} · 新增 {int(sync["saved"])} · '
+                    f'失败 {int(sync["failed"])} · 未下载已过期 {int(sync["expired"])}</p>')
+    return "".join(rows)
+
+
+def _local_section(summary):
+    if not summary.get("archive_local"):
+        return ""
+    rows = []
+    for alias, stamp, value in summary["archive_local"]:
+        rows.append(f'<li><code>{escape(alias)}</code> · {escape(value)} · '
+                    f'<span data-snapshot="{escape(stamp)}">{escape(stamp)}</span></li>')
+    return ('<section><h2>Mac 本地 Git · 独立采集</h2>'
+            '<p class="quiet">本地清单的最近一次记录，不计入上方云端统计。</p>'
+            f'<ul class="panel gaps">{"".join(rows)}</ul></section>')
+
+
 def render(summary, brief=None):
     """Return an offline dashboard with HTML-escaped evidence and fixed, hashed assets."""
     personal_view = summary.get("view") == "personal"
@@ -399,10 +432,12 @@ def render(summary, brief=None):
 <main class="wrap">
   <section aria-labelledby="summary-title">
     <h2 id="summary-title">摘要</h2>
+    {_archive_context(summary)}
     <p class="quiet">基准时间 <time datetime="{reference}">{reference}</time></p>
     <div class="stats">{_metrics(summary, personal_view)}</div>
   </section>
   {_brief(summary, brief, names)}
+  {_local_section(summary)}
   <section id="todo" aria-labelledby="todo-title">
     <h2 id="todo-title">优先事项与下一步</h2>{_todo(summary, names)}
   </section>

@@ -51,3 +51,16 @@
 !/personal.py
 !/test_personal.py
 !/examples/personal.json
+!/archive.py
+!/artifact_reader.py
+!/cloud_scan.py
+!/mac_sync.py
+!/trends.py
+!/test_archive.py
+!/test_artifact_reader.py
+!/test_cloud_scan.py
+!/test_mac_sync.py
+!/test_trends.py
+!/.github/workflows/hub-scan.yml
+!/docs/HYBRID.md
+!/docs/decisions/0005-hybrid.md
