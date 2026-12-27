@@ -39,6 +39,8 @@ project-hub init
 
 配置模板见 [examples/config.json](examples/config.json)，支持通过 `$PROJECT_HUB_CONFIG` / `$PROJECT_HUB_HOME` 或 `--config` / `--home` 指定仓库外路径。
 
+没有可用上游分支时，本地检查会找出当前提交历史中未出现在本机 `origin` 记录里的提交。巡检不执行 fetch，远端记录过旧可能导致误差。仅检查已匹配 GitHub 普通仓库的本地目录，纯本地项目不在范围内。
+
 ## 新私有仓库的公开告警
 
 每次同步都会按 GitHub 仓库 ID 在本地记住见过的私有仓库。以后即使改名或暂时失去访问权限，只要再次看到同一仓库处于公开状态，简报就会持续发出紧急告警 `visibility_drift`。

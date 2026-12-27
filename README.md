@@ -71,6 +71,8 @@ project-hub init
 
 Edit `local_roots`, `restricted_repos`, `expected_private`, `muted_repos`, and `thresholds` (see [examples/config.json](examples/config.json)). Private config, SQLite state, and backups are always kept outside any repository working tree.
 
+For a checkout with no usable upstream, the local scan compares the current commit against cached `origin` references. It does not fetch. Stale references can affect the count. Only configured checkouts matching discovered normal repositories are scanned.
+
 ### Private repository alerts
 
 Each sync remembers private repositories by GitHub ID in the local database. If the same ID appears public later, every brief that sees it public raises an urgent `visibility_drift`, even after a rename or a gap in access.

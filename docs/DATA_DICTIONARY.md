@@ -78,7 +78,7 @@ A `privacy_binding` links an active config selector in `repo` to a repository ID
 | `local_path`, `branch`, `head_sha`, `tracking` | `TEXT \| NULL` | `tracking`: `tracked` \| `untracked` \| `detached` |
 | `dirty_count`, `untracked_count`, `ahead`, `behind` | `INTEGER \| NULL` | Working tree & tracking counts |
 | `submodule_dirty`, `submodule_drift` | `INTEGER` | Non-recursive Git submodule dirty / pointer-drift counts |
-| `last_commit_at`, `observed_at`, `sync_gap` | `TEXT \| NULL` | Latest commit timestamp, scan time, or `origin_mismatch` / `local_unavailable` |
+| `last_commit_at`, `observed_at`, `sync_gap` | `TEXT \| NULL` | Latest commit timestamp, scan time, or `origin_mismatch` / `local_unavailable` / `ahead_unavailable` |
 
 ### `decisions` & Append-Only Ledger (`<home>/decisions.tsv`, `0600`)
 SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerprint`, `created_at`.
@@ -96,7 +96,7 @@ SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerpr
   - `urgent`: `past_exposure` and `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).
   - `quick`: `public_review` (unmuteable, `next_actions: []`), `pr_ready`, `pr_draft_stale`, `open_issue`, `stale_branch`, `inactive_repo`, `local_unpushed_or_dirty` (fresh unpushed-only commit).
 - **Safe local mutations (`--dry-run` & target hardening)**: all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`) accept `--dry-run` to validate inputs and paths with zero disk or SQLite writes. Target keys reject control characters, whitespace, `..`, and query/shell metacharacters (`?`, `%`, `&`, `;`, `\`).
-- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `protected_repo_missing`, `public_events_unavailable`, `public_events_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`.
+- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `protected_repo_missing`, `public_events_unavailable`, `public_events_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`, `ahead_unavailable`.
 - **CLI `--json` shapes**:
   - `brief --json`: `{generated_at, source, local_checkouts, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
   - `sync --json`: `{synced_at, repos, locals, gaps[]}`

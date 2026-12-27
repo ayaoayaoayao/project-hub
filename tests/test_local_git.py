@@ -58,6 +58,13 @@ class TestLocalGit(unittest.TestCase):
             self.assertIsNone(clean.sync_gap)
             self.assertEqual((clean.dirty_count, clean.untracked_count, clean.ahead), (0, 0, 0))
 
+            _git(repo, "switch", "-c", "idea")
+            self.assertEqual(inspect_repo("example/app", repo).ahead, 0)
+            _git(repo, "commit", "--allow-empty", "-m", "idea only on this machine")
+            idea = inspect_repo("example/app", repo)
+            self.assertEqual((idea.tracking, idea.dirty_count, idea.ahead), ("untracked", 0, 1))
+            _git(repo, "switch", "main")
+
             (repo / "new.txt").write_text("ahead\n", encoding="utf-8")
             _git(repo, "add", "new.txt")
             _git(repo, "commit", "-m", "local commit")

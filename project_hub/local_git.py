@@ -14,7 +14,7 @@ from typing import Any
 from project_hub.models import Config, LocalFact, format_utc, now_utc
 
 EventLogger = Callable[[dict[str, Any]], None]
-LOCAL_GAP_CODES = ("origin_mismatch", "local_unavailable")
+LOCAL_GAP_CODES = ("origin_mismatch", "local_unavailable", "ahead_unavailable")
 
 ORIGIN_PATTERN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/|ssh://git@ssh\.github\.com:443/)"
@@ -227,6 +227,15 @@ def inspect_repo(full_name: str, local_path: Path, observed_at: datetime | None 
         sub_drift,
     ) = _parse_porcelain_v2(status_out)
 
+    gap = None
+    if head_sha and ahead is None:
+        # No usable upstream. Compare this exact commit with locally known origin refs.
+        rc, count = _run_git(resolved, ["rev-list", "--count", head_sha, "--not", "--remotes=origin"])
+        if rc == 0 and count.strip().isdigit():
+            ahead = int(count)
+        else:
+            gap = "ahead_unavailable"
+
     sm_dirty, sm_drift = _check_submodules(resolved)
     sub_dirty = max(sub_dirty, sm_dirty)
     sub_drift = max(sub_drift, sm_drift)
@@ -239,6 +248,7 @@ def inspect_repo(full_name: str, local_path: Path, observed_at: datetime | None 
         local_path=str(resolved),
         branch=branch,
         head_sha=head_sha,
+        sync_gap=gap,
         dirty_count=dirty_count,
         untracked_count=untracked_count,
         ahead=ahead,

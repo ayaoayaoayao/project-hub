@@ -629,7 +629,7 @@ def _evaluate_repo(
                         )
                     )
 
-    if local and local.sync_gap is None:
+    if local and local.sync_gap in {None, "ahead_unavailable"}:
         has_dirty = (
             local.dirty_count > 0
             or local.untracked_count > 0
@@ -663,7 +663,10 @@ def _evaluate_repo(
                 if local.untracked_count:
                     parts_en.append(f"{local.untracked_count} untracked")
                     parts_zh.append(f"未跟踪文件 {local.untracked_count} 个")
-                if has_ahead:
+                if has_ahead and local.behind is None:
+                    parts_en.append(f"{local.ahead} commit(s) absent from cached origin refs")
+                    parts_zh.append(f"本地 origin 记录中未找到 {local.ahead} 个提交")
+                elif has_ahead:
                     parts_en.append(f"{local.ahead} unpushed commit(s)")
                     parts_zh.append(f"未推送提交 {local.ahead} 个")
                 if local.submodule_dirty:
