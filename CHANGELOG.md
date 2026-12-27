@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Flag commits missing from cached origin references when Git cannot report an upstream comparison.
+
 - Bind explicit protections to repository IDs, report missing protected repositories and retain coverage gaps in cached briefs. Review late publication events by ID.
 
 - Check the owner's public event feed during sync for evidence of publication between scans. Flag past exposure separately when the repository is now private and report incomplete event coverage.
