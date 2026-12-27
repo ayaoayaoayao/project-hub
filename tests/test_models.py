@@ -5,10 +5,12 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 from project_hub.models import (
     Config,
@@ -38,6 +40,35 @@ class TestModels(unittest.TestCase):
                 self.assertEqual(deps, set(), f"models must have zero internal imports, found {deps}")
             elif path.stem in core_modules:
                 self.assertEqual(deps, {"models"}, f"{path.stem} must depend only on models, found {deps}")
+
+    def test_skill_metadata_links_and_allowlist(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        rules = set((root / ".gitignore").read_text(encoding="utf-8").splitlines())
+        skills = sorted(root.glob("skills/*/SKILL.md"))
+        self.assertTrue(skills)
+        self.assertIn("!/skills/", rules)
+        self.assertEqual(
+            {f"!/{path.relative_to(root).as_posix()}" for path in skills},
+            {rule for rule in rules if rule.startswith("!/skills/") and rule.endswith("/SKILL.md")},
+        )
+        for path in skills:
+            with self.subTest(skill=path.parent.name):
+                self.assertIn(f"!/skills/{path.parent.name}/", rules)
+                source = path.read_text(encoding="utf-8")
+                # Keep a strict YAML subset: a plain slug and a JSON-quoted, single-line string.
+                header = re.match(r'---\nname: ([a-z][a-z0-9-]*)\ndescription: ("[^\n]*")\n---(?:\n|$)', source)
+                self.assertIsNotNone(header, "Invalid Skill frontmatter")
+                self.assertEqual(header[1], path.parent.name)
+                self.assertTrue(json.loads(header[2]).strip(), "Empty Skill description")
+
+                # Inline destinations and reference definitions, including <paths with spaces>.
+                links = r"(?:\]\(|^ {0,3}\[[^\]\n]+\]:)[ \t]*(?:<([^>\n]+)>|([^\s)]+))"
+                for angled, plain in re.findall(links, source, re.MULTILINE):
+                    url = urlsplit(angled or plain)
+                    if url.scheme or url.netloc or not url.path:
+                        continue
+                    target = (path.parent / unquote(url.path)).resolve()
+                    self.assertTrue(target.is_relative_to(root) and target.is_file(), f"Broken link: {url.path}")
 
     def test_default_config_and_env_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

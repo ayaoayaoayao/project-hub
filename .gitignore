@@ -25,6 +25,10 @@
 !/skills/
 !/skills/project-hub-brief/
 !/skills/project-hub-brief/SKILL.md
+!/skills/project-hub-recall/
+!/skills/project-hub-recall/SKILL.md
+!/skills/project-hub-correct/
+!/skills/project-hub-correct/SKILL.md
 !/project_hub/
 !/project_hub/__init__.py
 !/project_hub/__main__.py

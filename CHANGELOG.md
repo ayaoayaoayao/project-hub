@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+- Complete the chef’s trio with [recall](skills/project-hub-recall/SKILL.md) for resuming one project and [correct](skills/project-hub-correct/SKILL.md) for proposing safeguards after repeated incidents. Both use existing data without adding commands or tables.
+- Limit [brief](skills/project-hub-brief/SKILL.md) to one sync and at most one diagnostic on failure. Document read-only credentials and automation setup.
+- Map rules to enforcers in [AGENTS.md](AGENTS.md) and check Skill metadata, relative links and the Git allowlist in CI.
+
 ## 2.0.1
 
 - **Runtime Schema Introspection (`project-hub schema`)**: Added zero-I/O `project-hub schema [--command NAME]` emitting live CLI flags, mutation markers, config keys, SQLite table schemas, triage enums, gap codes, and exit codes directly from code, paired with [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md).

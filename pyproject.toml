@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "project-hub"
-version = "2.0.1"
+version = "2.1.0"
 description = "Read-only Attention Firewall for personal GitHub and local Git repositories."
 readme = "README.md"
 license = { text = "MIT" }

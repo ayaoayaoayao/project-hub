@@ -60,9 +60,17 @@ project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLit
 
 退出码：`0` 正常，`1` 参数/配置/目标/存储错误（传 `--json` 时返回结构化错误码与 `next_command`），`2` 存在采集缺口（未认证、分页截断、详情不可用或尚未同步）。随时可用 `project-hub schema` 查看实时契约，或阅读 [数据字典](docs/DATA_DICTIONARY.md)。
 
-## 跨端 Agent Skill
+## 跨端 Agent Skill · 厨师长三件套
 
-[skills/project-hub-brief/SKILL.md](skills/project-hub-brief/SKILL.md) 提供可直接复用的只读简报规约（支持 Antigravity、Claude Code、Codex）：故障停线、无事一句话静音、有事输出单条可拍板清单与 `Attention` 盲区提示，严守只读红线。
+让 Antigravity、Claude Code 或 Codex 直接读取仓库中已提交的 Skill。三者对 GitHub 均只读，由你决定后续操作。
+
+| Skill | 适用场景 |
+| --- | --- |
+| [brief 巡检](skills/project-hub-brief/SKILL.md) | 跨仓检查，无事一句话，有事列出建议、证据、风险和覆盖缺口。 |
+| [recall 续接](skills/project-hub-recall/SKILL.md) | 重拾一个项目，默认回看近 14 天，梳理线索和踩过的坑，只给一个可验证的下一步。 |
+| [correct 复盘固化](skills/project-hub-correct/SKILL.md) | 默认回看指定仓库近 30 天的记录，同类问题独立出现至少两次才提出预防方案，等待批准。 |
+
+`recall` 和 `correct` 仅作为 Agent 工作流提供，无需新增 CLI 命令。两者复用现有缓存，不触发同步，查阅项目历史前先核对受限仓库配置。
 
 ## 安全、贡献与许可
 
