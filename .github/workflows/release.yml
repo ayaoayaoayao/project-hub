@@ -1,0 +1,74 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable version tag (vX.Y.Z)
+        type: string
+        required: true
+
+permissions: {}
+
+# All versions share the latest release pointer. Never interrupt a tag/release pair.
+concurrency:
+  group: project-hub-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'ayaoayaoayao/project-hub' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the verified main commit once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          skip() { echo "::notice::$1"; exit 0; }
+          api="repos/$GITHUB_REPOSITORY"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Expected vX.Y.Z"
+          version=${TAG#v}
+          grep -Fxq "version = \"$version\"" pyproject.toml || fail "Check pyproject.toml for $TAG"
+          grep -Fxq "APP_VERSION = \"$version\"" project_hub/__init__.py || fail "Check APP_VERSION for $TAG"
+          notes="$RUNNER_TEMP/release.md"
+          awk -v heading="## $version" '/^## / { show = ($0 == heading); next } show' CHANGELOG.md > "$notes"
+          grep -q '[^[:space:]]' "$notes" || fail "Missing release notes for $TAG"
+
+          ci=$(gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          head=$(gh api "$api/git/ref/heads/main" --jq .object.sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || skip "main advanced. Dispatch again on the reviewed commit."
+          [[ "$ci" == success ]] || fail "Wait for green main CI on $GITHUB_SHA"
+
+          # A failed API read must never be interpreted as an absent tag or release.
+          ref=$(gh api "$api/git/matching-refs/tags/$TAG" |
+            jq -r --arg ref "refs/tags/$TAG" '.[] | select(.ref == $ref) | .object.sha')
+          state=$(gh api --paginate "$api/releases?per_page=100" |
+            jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) |
+              if .draft or .prerelease then "review" else "published" end')
+          if [[ -n "$ref" ]]; then
+            target=$(gh api "$api/git/tags/$ref" --jq .object.sha)
+            [[ "$target" == "$GITHUB_SHA" ]] || fail "$TAG points elsewhere. Never move a release tag."
+            [[ "$state" != published ]] || skip "$TAG already published at $target"
+          fi
+          [[ -z "$state" ]] || fail "Inspect the existing release for $TAG before proceeding"
+
+          head=$(gh api "$api/git/ref/heads/main" --jq .object.sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || skip "main advanced during verification"
+          if [[ -z "$ref" ]]; then
+            sha=$(gh api "$api/git/tags" -f tag="$TAG" -f message="Project Hub $TAG" \
+              -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+            gh api "$api/git/refs" -f ref="refs/tags/$TAG" -f sha="$sha" --silent
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$notes" --latest

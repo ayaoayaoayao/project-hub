@@ -1,9 +1,20 @@
-# Release & Open-Source Checklist
+# Publishing a stable release
 
-Before publishing or tagging a formal release:
+1. Review the version in `pyproject.toml` and `project_hub/__init__.py` and the matching
+   `## X.Y.Z` section of [CHANGELOG.md](../CHANGELOG.md). Check the diff and notes for
+   private names, paths, credentials and real user data.
+2. Confirm **Repository privacy guard**, **Python 3.10** and **Python 3.12** passed on
+   the exact `main` commit. For timer changes, also validate the generated plist on macOS.
+3. In **Actions → Publish release → Run workflow**, select `main` and enter `vX.Y.Z`.
+   Use this single manual entry point. Retire the per-version `publish/*` workflow pattern.
+4. Check the run summary and the public release. Verify the annotated tag resolves to
+   the reviewed commit and the notes match the changelog.
 
-1. **CI green**: Confirm `Python 3.10`, `Python 3.12`, and `Repository privacy guard` all pass on the release commit (including `pip install -e .`, `project-hub --version`, `ruff check .`, and `python -B -m unittest -v`).
-2. **Privacy audit**: Verify tracked files, commit messages, PR descriptions, and example configs contain zero personal repository names, local paths, tokens, or real user data.
-3. **Branch hygiene**: Remove superseded draft branches before exposing the repository publicly.
-4. **Tag & release**: Create an annotated tag (`v2.0.0`) on `main` and publish concise release notes matching [CHANGELOG.md](../CHANGELOG.md).
-5. **Visibility**: Flip repository visibility to Public only after Steps 1–4 are verified.
+[Publish release](../.github/workflows/release.yml) serializes writes across versions.
+Let the active run finish. GitHub may replace an older pending request with a newer one.
+If `main` advances before publication, review the new commit and dispatch again.
+
+A repeated request for the same published tag and commit exits with a notice. If only
+the matching annotated tag exists, a retry can finish the release. A different target,
+a draft or prerelease, a failed API read or missing green CI blocks publication.
+Investigate the error before retrying. Never move an existing release tag.
