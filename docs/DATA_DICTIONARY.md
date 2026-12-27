@@ -15,7 +15,7 @@ Auto-discovered in order: `--config` → `$PROJECT_HUB_CONFIG` → `~/.config/pr
 | `local_roots` | `string[]` | `[]` | Parent directories auto-matched against `<root>/<repo-name>/.git` |
 | `restricted_repos` | `string[]` | `[]` | Metadata-only repos structurally excluded from GraphQL detail queries; automatically added to `expected_private` |
 | `expected_private` | `string[]` | `[]` | Repos that raise an **unmuteable** `visibility_drift` alert if public |
-| `muted_repos` | `string[]` | `[]` | Repos excluded from GraphQL detail queries and silenced (except `visibility_drift` and `public_review`) |
+| `muted_repos` | `string[]` | `[]` | Repos excluded from GraphQL detail queries and silenced (except `visibility_drift`, `past_exposure` and `public_review`) |
 | `repo_overrides` | `object` | `{}` | Map `<repo>` → `{ "local_path"?: string, "pr_stale_days"?: int >= 0 }` |
 | `thresholds.pr_stale_days` | `int >= 0` | `3` | Days before a non-draft PR becomes `urgent` (drafts: `2x` → `quick`) |
 | `thresholds.issue_stale_days` | `int >= 0` | `14` | Days before an open issue is labeled idle |
@@ -62,11 +62,11 @@ Header guards: `PRAGMA application_id = 0x50485632` (`PHV2`), `PRAGMA user_versi
 |---|---|---|
 | `item_key` | `TEXT PK` | `<repo>#pr:<n>`, `<repo>#issue:<n>`, `<repo>#ci:<branch>:<sha7>` or `private:<repo_id>` |
 | `repo`, `kind`, `state` | `TEXT` | `kind`: `pr` \| `issue` \| `ci_failure` \| `private_watch`; `state`: `open` \| `closed` |
-| `number`, `is_draft` | `INTEGER \| NULL` | PR/issue number or private observation counter for a watch, `0`/`1` draft flag |
+| `number`, `is_draft` | `INTEGER \| NULL` | PR/issue number or visibility revision for a watch, `0`/`1` draft flag |
 | `title`, `url`, `author`, `mergeable`, `ci_state`, `head_ref` | `TEXT \| NULL` | Item attributes (`head_ref` excludes active PR branches from `stale_branch`) |
 | `first_seen_at`, `updated_at`, `last_seen_at`, `closed_at` | `TEXT \| NULL` | Lifecycle timestamps. PRs and issues only close on clean sync (`sync_gap IS NULL`). |
 
-A `private_watch` follows the GitHub ID and survives removal from `repos`. A counter of zero means the repository was first seen public and has never been observed private. An open watch with zero requests a review, while a closed watch records the confirmed public baseline. Sync seeds missing watches from existing private snapshots before replacing them. Each private observation advances the counter and opens the watch. Public observations keep its fingerprint stable. Watches never contribute to PR, issue or CI totals.
+A `private_watch` follows the GitHub ID and survives removal from `repos`. A counter of zero means the repository was first seen public and has never been observed private. An open watch with zero requests a review, while a closed watch records the confirmed public baseline. Sync seeds missing watches from existing private snapshots before replacing them. Each private observation or newer `PublicEvent` advances the counter and opens the watch. Repeated public snapshots keep the fingerprint stable. For watches, `updated_at` is the latest publication timestamp pending or available for review. Explicit confirmation clears it and sets `closed_at`, retained as the approval cutoff even when a later private observation reopens the watch. Late events at or before that cutoff cannot undo approval. Watches never contribute to PR, issue or CI totals.
 
 ### `local_state`
 | Column | Type | Notes |
@@ -87,12 +87,13 @@ SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerpr
 
 - **Runtime schema (`project-hub schema [--command NAME]`)**: zero-I/O JSON contract derived directly from the live `argparse` tree and module contract helpers (`config_contract`, `storage_contract`, `triage_contract`).
 - `confirm-public` requires an unpinned `owner/repo#visibility` target, its current alert fingerprint and a nonblank reason. It closes that watch and appends to the ledger without creating an active decision. Dry runs validate inputs and configuration only.
+- `past_exposure` reports a previous publication of a currently private repository. Only an exact `ack` on `owner/repo#publication` with the matching ID/time fingerprint clears the review. This never authorizes publication.
 - **Decision `action`**: `snooze` (active until `snooze_until` unless fingerprint changes), `mute` (suppresses non-security alerts), `ack` (suppresses while `fingerprint` matches), `maintenance` (suppresses `inactive_repo` and `stale_branch` only).
 - **Attention `level` & `kind`**:
-  - `urgent`: `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).
+  - `urgent`: `past_exposure` and `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).
   - `quick`: `public_review` (unmuteable, `next_actions: []`), `pr_ready`, `pr_draft_stale`, `open_issue`, `stale_branch`, `inactive_repo`, `local_unpushed_or_dirty` (fresh unpushed-only commit).
 - **Safe local mutations (`--dry-run` & target hardening)**: all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`) accept `--dry-run` to validate inputs and paths with zero disk or SQLite writes. Target keys reject control characters, whitespace, `..`, and query/shell metacharacters (`?`, `%`, `&`, `;`, `\`).
-- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`.
+- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `public_events_unavailable`, `public_events_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`.
 - **CLI `--json` shapes**:
   - `brief --json`: `{generated_at, source, local_checkouts, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
   - `sync --json`: `{synced_at, repos, locals, gaps[]}`

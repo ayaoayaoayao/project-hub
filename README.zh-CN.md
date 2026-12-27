@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **零第三方运行时依赖**：仅需 Python 3.10+ 标准库与已登录的 [`gh`](https://cli.github.com/) CLI。
-- **两步远端采集**：1 次 REST 仓库发现 + 批量 GraphQL 查询（每批 20 仓）；仅当 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓定向回退 Actions REST 查询。
+- **只读远端采集**：REST 仓库发现、批量 GraphQL 查询（每批 20 仓）和最多 3 页个人公开事件补查；仅当 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓定向回退 Actions REST 查询。
 - **结构级隐私隔离**：`restricted_repos` 在代码结构上被排除出 GraphQL 详情查询，仅保留可见性、推送时间与开放计数，不读取标题与正文。预期私有仓意外变为公开会触发**不可静音**的 `visibility_drift` 告警。
 - **并发本地 Git 检查（兼容子模块）**：只读并发检测未提交修改、未跟踪文件、未推送提交以及 Git 子模块脏状态/指针漂移，禁用 hooks、fsmonitor 与网络协议。
 - **决策记忆**：五张正规 SQLite 关系表 + 追加写 `decisions.tsv`，支持 `snooze`、`mute`、`ack` 与 `maintenance`；到期或状态变化时自动重新唤醒。
@@ -57,7 +57,17 @@ project-hub decide 'example/app#visibility' --action confirm-public --fingerprin
 
 ### 如何核实两次巡检之间的公开记录
 
-Project Hub 只读取巡检时的状态，不自动查询以下历史记录。
+同一次 `sync` 或 `brief --sync` 会自动补查仓库所有者的公开事件流，按本次巡检的仓库 ID 匹配，只保留每个仓库最近一次 `PublicEvent` 的时间。无需另建定时任务。缓存简报不联网。
+
+- **仍然公开**时，事件证据并入 `visibility_drift`，不重复提醒。
+- **已恢复私有**时，`past_exposure` 会提示曾经公开及最近一次公开的 UTC 时间。核查个人安全日志和当时可见的内容，必要时轮换密钥。确认已审阅后，使用简报中的目标和指纹记录 `ack`。普通静音无效，后续新事件会再次提醒。
+- **接口失败或读满 300 条**时，报告覆盖缺口并返回退出码 2，继续检查仓库当前状态。账号活动流可能缺少其他人操作或已转回私有的记录。
+
+```sh
+project-hub decide 'example/app#publication' --action ack --fingerprint '<fingerprint>' --reason '已核实安全日志和暴露范围'
+```
+
+下表用于区分证据。程序只提取 `PublicEvent`，个人安全日志按需人工查看。
 
 | GitHub 记录 | 可以判断什么 | 不能判断什么 |
 |---|---|---|

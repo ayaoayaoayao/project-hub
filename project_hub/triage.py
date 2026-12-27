@@ -24,6 +24,7 @@ DEPENDABOT_AUTHORS = frozenset({"dependabot", "dependabot[bot]", "app/dependabot
 TRIAGE_LEVELS = ("urgent", "quick")
 URGENT_KINDS = (
     "visibility_drift",
+    "past_exposure",
     "ci_failure",
     "pr_stack",
     "pr_urgent",
@@ -49,7 +50,7 @@ def triage_contract() -> dict[str, object]:
         "levels": list(TRIAGE_LEVELS),
         "urgent_kinds": list(URGENT_KINDS),
         "quick_kinds": list(QUICK_KINDS),
-        "unmuteable_kinds": ["visibility_drift", "public_review"],
+        "unmuteable_kinds": ["visibility_drift", "public_review", "past_exposure"],
         "decision_actions": list(DECISION_ACTIONS),
         "gap_codes": list(TRIAGE_GAP_CODES),
     }
@@ -156,6 +157,35 @@ def _evaluate_repo(
     if local and local.sync_gap:
         gaps.append(f"{repo.full_name} (local): {local.sync_gap}")
 
+    published_at = watch.published_at if watch else None
+    if repo.is_private and published_at:
+        key = f"{repo.full_name}#publication"
+        # Bind review to the event, not to the private observation counter that changes on each sync.
+        fp = _fingerprint("past_exposure", repo.repo_id, published_at)
+        review = decisions.get(key)
+        if not (review and review.action == "ack" and review.fingerprint == fp):
+            urgent.append(
+                AttentionItem(
+                    level="urgent",
+                    item_key=key,
+                    repo=repo.full_name,
+                    kind="past_exposure",
+                    summary=_t(lang, f"{short} was made public and is now private", f"{short} 曾转为公开，当前为私有"),
+                    recommendation=_t(
+                        lang,
+                        "Check repo.access in your GitHub security log and review exposed secrets before acknowledging.",
+                        "请核查 GitHub 个人安全日志中的 repo.access 和可能暴露的密钥，再确认已审阅。",
+                    ),
+                    evidence=f"PublicEvent {published_at} · https://github.com/settings/security-log",
+                    risk=_t(
+                        lang,
+                        "Code may have been copied while public.",
+                        "公开期间代码可能已被复制。",
+                    ),
+                    fingerprint=fp,
+                )
+            )
+
     # Safety override: expected-private repository became public. Never suppressible.
     pinned = config.matches(config.expected_private, repo.full_name)
     if not repo.is_private and (pinned or (watch and watch.seen_private)):
@@ -180,7 +210,7 @@ def _evaluate_repo(
                     "Restore private access immediately. Use confirm-public only for intentional publication.",
                     "立即核对并恢复私有。仅在确认是主动公开时使用 confirm-public。",
                 ),
-                evidence=repo.url or repo.full_name,
+                evidence=(repo.url or repo.full_name) + (f" · PublicEvent {published_at}" if published_at else ""),
                 risk=_t(
                     lang,
                     "High risk: private code or config may be exposed",

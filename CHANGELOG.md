@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the owner's public event feed during sync for evidence of publication between scans. Flag past exposure separately when the repository is now private and report incomplete event coverage.
+
 - Request one explicit review per previously unknown public repository ID, including on the first sync. An urgent visibility alert takes precedence.
 - Remember private repositories by GitHub ID across syncs and warn on later public visibility. A local `confirm-public` decision acknowledges one intentional publication without overriding explicit protections.
 

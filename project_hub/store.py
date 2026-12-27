@@ -263,6 +263,7 @@ class Store:
         duration_ms: int,
         *,
         complete_discovery: bool = True,
+        publications: dict[int, str] | None = None,
     ) -> int:
         gap_count = sum(1 for r in repos if r.sync_gap)
         active_names = {r.full_name for r in repos}
@@ -274,20 +275,29 @@ class Store:
                 FROM repos WHERE is_private=1 AND repo_id>0
             """)
             # Zero means public on first observation, pending explicit review.
-            # Only a private observation can rearm a confirmed watch.
+            # Retain the last confirmation time to reject delayed events from before it.
             conn.executemany(
                 """
                 INSERT INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
                 VALUES (?, ?, 'private_watch', ?, 'open', ?, ?)
                 ON CONFLICT(item_key) DO UPDATE SET
                     repo=excluded.repo, number=work_items.number+1, last_seen_at=excluded.last_seen_at,
-                    state='open', closed_at=NULL
+                    state='open'
                 WHERE excluded.number=1
                 """,
                 (
                     (f"private:{r.repo_id}", r.full_name, int(r.is_private), synced_at, synced_at)
                     for r in repos if r.repo_id > 0
                 ),
+            )
+            # One latest publication per ID. Replays cannot reopen confirmed incidents.
+            conn.executemany(
+                """
+                UPDATE work_items SET updated_at=:published, state='open', number=number+1
+                WHERE item_key=:key AND kind='private_watch'
+                  AND COALESCE(updated_at, '') < :published AND COALESCE(closed_at, '') < :published
+                """,
+                ({"key": f"private:{rid}", "published": stamp} for rid, stamp in (publications or {}).items()),
             )
             for repo in repos:
                 branches_payload = json.dumps(
@@ -641,12 +651,14 @@ class Store:
     def public_watches(self) -> dict[int, VisibilityWatch]:
         with closing(self._connect()) as conn:
             rows = conn.execute("""
-                SELECT r.repo_id, w.item_key, w.number FROM repos r
+                SELECT r.repo_id, w.item_key, w.number, w.updated_at FROM repos r
                 JOIN work_items w ON w.item_key='private:' || r.repo_id
-                WHERE r.is_private=0 AND w.kind='private_watch' AND w.state='open'
+                WHERE w.kind='private_watch' AND w.state='open' AND (r.is_private=0 OR w.updated_at IS NOT NULL)
             """)
             return {
-                row["repo_id"]: VisibilityWatch(self._watch_fingerprint(row), seen_private=row["number"] > 0)
+                row["repo_id"]: VisibilityWatch(
+                    self._watch_fingerprint(row), seen_private=row["number"] > 0, published_at=row["updated_at"]
+                )
                 for row in rows
             }
 
@@ -667,7 +679,7 @@ class Store:
             if not watch or self._watch_fingerprint(watch) != decision.fingerprint:
                 raise ValueError("no matching public exposure in the current snapshot")
             conn.execute(
-                "UPDATE work_items SET state='closed', closed_at=? WHERE item_key=?",
+                "UPDATE work_items SET state='closed', closed_at=?, updated_at=NULL WHERE item_key=?",
                 (decision.created_at, watch["item_key"]),
             )
             self._append_tsv(decision.created_at, decision.target_key, "confirm-public", decision.reason, None, evidence)

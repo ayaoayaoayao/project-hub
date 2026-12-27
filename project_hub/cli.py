@@ -30,7 +30,7 @@ from project_hub.models import (
     resolve_config_path,
     validate_target_key,
 )
-from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_remote, run_gh
+from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_public_events, collect_remote, run_gh
 from project_hub.store import Store, storage_contract
 from project_hub.triage import DECISION_ACTIONS, brief_to_dict, evaluate, format_brief_text, triage_contract
 
@@ -305,9 +305,12 @@ def _run_sync(
     stamp = format_utc(now)
     t0 = time.monotonic()
     repos, global_gaps = collect_remote(config, runner=gh_runner, log=log)
+    publications, event_gaps = collect_public_events(repos, runner=gh_runner)
     remote_ms = int((time.monotonic() - t0) * 1000)
     if repos or not global_gaps:
-        store.save_remote(repos, stamp, remote_ms, complete_discovery=not global_gaps)
+        store.save_remote(repos, stamp, remote_ms, complete_discovery=not global_gaps, publications=publications)
+    # History gaps must not change repository discovery or suppress current alerts.
+    global_gaps.extend(event_gaps)
     if log:
         log({"event": "sync_remote", "repos": len(repos), "gaps": len(global_gaps), "duration_ms": remote_ms})
 

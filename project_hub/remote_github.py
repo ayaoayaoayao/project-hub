@@ -1,4 +1,4 @@
-"""Read-only GitHub collection via 1 REST discovery + batched GraphQL queries."""
+"""Read-only GitHub collection via repository discovery, batched GraphQL and public events."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
-from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact
+from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact, format_utc, parse_utc
 
 Runner = Callable[[list[str]], tuple[int, str, str]]
 EventLogger = Callable[[dict[str, Any]], None]
@@ -24,6 +24,8 @@ REMOTE_GAP_CODES = (
     "gh_not_authenticated",
     "remote_discovery_failed",
     "discovery_truncated",
+    "public_events_unavailable",
+    "public_events_truncated",
     "graphql_batch_failed",
     "remote_detail_unavailable",
     "prs_truncated",
@@ -109,6 +111,50 @@ def _discover_repos(config: Config, runner: Runner) -> tuple[list[dict[str, Any]
         if page == MAX_DISCOVERY_PAGES:
             truncated = True
     return discovered, ("discovery_truncated" if truncated else None)
+
+
+# Project at the gh boundary. Never pass titles, payloads or other activity to the application.
+_PUBLIC_EVENTS_FILTER = (
+    'if type != "array" then error("invalid event page") else '
+    '{count: length, events: [.[] | select(.type == "PublicEvent") | '
+    '{repo_id: .repo.id, created_at: .created_at}]} end'
+)
+
+
+def collect_public_events(repos: list[RepoFact], *, runner: Runner = run_gh) -> tuple[dict[int, str], list[str]]:
+    """Recheck the bounded user feed so late events can arrive out of order."""
+    if not repos:
+        return {}, []
+    owners = {r.full_name.split("/", 1)[0].lower() for r in repos}
+    if len(owners) != 1:
+        return {}, ["public_events_unavailable"]
+    owner = quote(owners.pop(), safe="")
+    scope = {r.repo_id for r in repos}
+    latest: dict[int, str] = {}
+    for page in range(1, 4):  # GitHub retains at most 300 events in the public timeline.
+        rc, stdout, _ = runner([
+            "api", "--hostname", "github.com", "--method", "GET",
+            f"users/{owner}/events/public?per_page=100&page={page}", "--jq", _PUBLIC_EVENTS_FILTER,
+        ])
+        if rc:
+            return latest, ["public_events_unavailable"]
+        try:
+            data = json.loads(stdout)
+            count, events = data["count"], data["events"]
+            if type(count) is not int or not isinstance(events, list) or not len(events) <= count <= 100:
+                raise ValueError("invalid event page")
+            for event in events:
+                repo_id = event["repo_id"]
+                if type(repo_id) is not int:
+                    raise ValueError("invalid repository ID")
+                if repo_id in scope:
+                    stamp = format_utc(parse_utc(event["created_at"]))
+                    latest[repo_id] = max(latest.get(repo_id, ""), stamp)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            return latest, ["public_events_unavailable"]
+        if count < 100:
+            return latest, []
+    return latest, ["public_events_truncated"]
 
 
 def _metadata_fact(raw: dict[str, Any], mode: str, *, sync_gap: str | None = None) -> RepoFact:

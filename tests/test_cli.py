@@ -17,6 +17,8 @@ from project_hub.models import LocalFact
 def _mock_gh(args: list[str]) -> tuple[int, str, str]:
     if args[:3] == ["api", "--hostname", "github.com"] and args[3] == "user":
         return 0, "example-user\n", ""
+    if args[1] == "--hostname" and "/events/public" in args[5]:
+        return 0, '{"count":0,"events":[]}', ""
     if args[1] == "--hostname":
         return 0, json.dumps([
             {
@@ -183,6 +185,8 @@ class TestCLI(unittest.TestCase):
 
             def runner(args):
                 self.assertIn("GET", args)
+                if "/events/public" in args[5]:
+                    return 0, '{"count":0,"events":[]}', ""
                 return 0, json.dumps([repo] if repo else []), ""
 
             def run(*args, expected=0):
@@ -235,6 +239,64 @@ class TestCLI(unittest.TestCase):
             self.assertNotEqual(new_alert["fingerprint"], alert["fingerprint"])
             run(*confirm, expected=1)
             self.assertEqual(run("brief")["urgent"], [new_alert])
+
+    def test_public_event_backfill_is_scoped_replay_safe_and_independent_of_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text('{"restricted_repos":["vault"]}', encoding="utf-8")
+            flags = ["--config", str(config), "--home", str(Path(tmp) / "state"), "--json"]
+            repo = {"id": 42, "full_name": "example/vault", "private": True}
+            event = {"repo_id": 42, "created_at": "2025-05-02T01:00:00Z"}
+            fail = False
+
+            def runner(args):
+                self.assertEqual(args[:5], ["api", "--hostname", "github.com", "--method", "GET"])
+                if args[5].startswith("user/repos?"):
+                    return 0, json.dumps([repo]), ""
+                self.assertTrue(args[5].startswith("users/example/events/public?per_page=100&page="))
+                self.assertIn("PublicEvent", args[args.index("--jq") + 1])
+                if fail:
+                    return 1, "", "untrusted error"
+                if args[5].endswith("page=1"):
+                    return 0, json.dumps({"count": 100, "events": [dict(event, repo_id=99)]}), ""
+                self.assertTrue(args[5].endswith("page=2"))
+                return 0, json.dumps({"count": 2, "events": [event, event]}), ""
+
+            def run(*args, expected=0):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=runner), expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            sync = ("brief", "--sync", "--no-local")
+            (alert,) = run(*sync)["urgent"]
+            self.assertEqual(alert["kind"], "past_exposure")
+            self.assertIn(event["created_at"], alert["evidence"])
+            self.assertEqual(run("brief")["urgent"], [alert])
+            run("mute", "example/vault")
+            self.assertEqual(run(*sync)["urgent"], [alert])
+            run("decide", alert["item_key"], "--action", "ack", "--fingerprint", alert["fingerprint"],
+                "--reason", "reviewed security log")
+            self.assertTrue(run(*sync)["is_quiet"])
+            event["created_at"] = "2025-05-03T01:00:00Z"
+            (fresh,) = run(*sync)["urgent"]
+            self.assertNotEqual(fresh["fingerprint"], alert["fingerprint"])
+            fail = True
+            repo["private"] = False
+            report = run(*sync, expected=2)
+            self.assertEqual(report["gaps"], ["public_events_unavailable"])
+            self.assertEqual([a["kind"] for a in report["urgent"]], ["visibility_drift"])
+            self.assertNotIn("untrusted error", str(report))
+
+            # An intentional publication must stay confirmed when old events arrive late.
+            config.write_text('{"muted_repos":["vault"]}', encoding="utf-8")
+            fail = False
+            (drift,) = run(*sync)["urgent"]
+            run("decide", drift["item_key"], "--action", "confirm-public",
+                "--reason", "intentional release", "--fingerprint", drift["fingerprint"])
+            self.assertTrue(run(*sync)["is_quiet"])
+            repo["private"] = True
+            self.assertTrue(run(*sync)["is_quiet"])
 
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

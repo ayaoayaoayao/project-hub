@@ -9,7 +9,7 @@ When you maintain a dozen repositories across personal machines and AI coding ag
 ## Why Project Hub?
 
 - **Zero runtime dependencies**: Python 3.10+ standard library + authenticated [`gh`](https://cli.github.com/) CLI.
-- **2-request GitHub sync**: 1 REST discovery call + 1 batched GraphQL query (20 repos per batch), with a targeted Actions REST fallback only when `statusCheckRollup` returns `FORBIDDEN`.
+- **Read-only GitHub sync** uses REST discovery, batched GraphQL (20 repos per batch) and up to three pages of public user events. A targeted Actions REST fallback runs only when `statusCheckRollup` returns `FORBIDDEN`.
 - **Structural privacy isolation**: `restricted_repos` are structurally excluded from GraphQL detail queries — only visibility, push timestamp, and open count are read, never titles or content. Expected-private repositories turning public raise an **unmuteable** `visibility_drift` alert.
 - **Concurrent local Git checks (including submodules)**: Read-only scan for dirty files, untracked files, unpushed commits, and Git submodule drift/dirty state — with hooks, fsmonitor, and network protocols disabled.
 - **Decision memory**: Normalized 5-table SQLite database + append-only `decisions.tsv` supporting `snooze`, `mute`, `ack`, and `maintenance`. Snoozed items wake up automatically when expired or when their state changes.
@@ -86,6 +86,18 @@ project-hub decide 'example/app#visibility' --action confirm-public --fingerprin
 ```
 
 This records your review locally for that repository ID. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
+
+### Checking for exposure between scans
+
+The same sync looks for [PublicEvent](https://docs.github.com/en/rest/using-the-rest-api/github-event-types#publicevent) in the owner's public activity. It keeps only the latest publication time per in-scope repository ID. If currently public, the event strengthens the existing visibility alert. If now private, an urgent `past_exposure` asks you to review the incident. Acknowledging it leaves future protection intact.
+
+Filter the [personal security log](https://github.com/settings/security-log) by `repo:OWNER/REPO`, inspect `repo.access` entries around the UTC timestamp and check what might have been exposed. Rotate affected secrets. Only after review, use the actual item key and fingerprint from the brief:
+
+```sh
+project-hub decide 'example/app#publication' --action ack --fingerprint '<fingerprint>' --reason 'Security log reviewed'
+```
+
+The [public feed](https://docs.github.com/en/rest/activity/events#list-public-events-for-a-user) covers at most 300 recent events within 30 days. Events may be delayed, disappear or be absent for actions by another account. Missing history cannot prove safety. A failed or full three-page scan reports a coverage gap (exit 2) while retaining current checks. The CLI never accesses personal security logs.
 
 ### Sample Output
 
