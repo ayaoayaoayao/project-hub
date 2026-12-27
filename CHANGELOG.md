@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind explicit protections to repository IDs, report missing protected repositories and retain coverage gaps in cached briefs. Review late publication events by ID.
+
 - Check the owner's public event feed during sync for evidence of publication between scans. Flag past exposure separately when the repository is now private and report incomplete event coverage.
 
 - Request one explicit review per previously unknown public repository ID, including on the first sync. An urgent visibility alert takes precedence.

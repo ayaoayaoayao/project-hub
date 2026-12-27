@@ -304,13 +304,18 @@ def _run_sync(
     now = now_utc()
     stamp = format_utc(now)
     t0 = time.monotonic()
-    repos, global_gaps = collect_remote(config, runner=gh_runner, log=log)
+    repos, global_gaps = collect_remote(
+        config, runner=gh_runner, log=log, restricted_ids=store.protected_ids(restricted_only=True)
+    )
     publications, event_gaps = collect_public_events(repos, runner=gh_runner)
     remote_ms = int((time.monotonic() - t0) * 1000)
     if repos or not global_gaps:
-        store.save_remote(repos, stamp, remote_ms, complete_discovery=not global_gaps, publications=publications)
-    # History gaps must not change repository discovery or suppress current alerts.
-    global_gaps.extend(event_gaps)
+        complete = not global_gaps
+        global_gaps.extend(event_gaps)
+        global_gaps.extend(store.protection_gaps(repos))
+        store.save_remote(
+            repos, stamp, remote_ms, complete_discovery=complete, publications=publications, gaps=global_gaps,
+        )
     if log:
         log({"event": "sync_remote", "repos": len(repos), "gaps": len(global_gaps), "duration_ms": remote_ms})
 
@@ -658,7 +663,7 @@ def main(
             )
 
     try:
-        store = Store(safe_home, restricted_repos=config.restricted_repos)
+        store = Store(safe_home, restricted_repos=config.restricted_repos, expected_private=config.expected_private)
     except (OSError, ValueError) as exc:
         return _emit_error(
             "store_error",
@@ -701,6 +706,7 @@ def main(
                 decisions = {item.target_key: item for item in store.list_decisions()}
             else:
                 repos, locals_map, decisions = store.load_state()
+                global_gaps = store.cached_gaps()
                 if args.no_local:
                     locals_map = {}
             brief = evaluate(
@@ -710,6 +716,7 @@ def main(
                 config,
                 now,
                 public_watches=store.public_watches(),
+                protected_ids=store.protected_ids(),
                 extra_gaps=global_gaps,
                 has_synced=store.has_remote_sync(),
                 lang=lang,

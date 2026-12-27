@@ -87,9 +87,11 @@ project-hub decide 'example/app#visibility' --action confirm-public --fingerprin
 
 This records your review locally for that repository ID. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
 
+Configured privacy rules follow repository IDs through renames while their original selector remains configured. Missing protected repositories raise `protected_repo_missing`. Verify access and update the configuration if the move was intentional. Back up the database before upgrading. The first run adds a column to preserve coverage gaps in cached briefs.
+
 ### Checking for exposure between scans
 
-The same sync looks for [PublicEvent](https://docs.github.com/en/rest/using-the-rest-api/github-event-types#publicevent) in the owner's public activity. It keeps only the latest publication time per in-scope repository ID. If currently public, the event strengthens the existing visibility alert. If now private, an urgent `past_exposure` asks you to review the incident. Acknowledging it leaves future protection intact.
+The same sync looks for [PublicEvent](https://docs.github.com/en/rest/using-the-rest-api/github-event-types#publicevent) in the owner's public activity. It records only publication IDs and timing metadata for in-scope repositories. Each previously unseen event prompts a review, including delayed events that occurred before an earlier confirmation. If currently public, the event strengthens the existing visibility alert. If now private, an urgent `past_exposure` asks you to review the incident. Acknowledging it leaves future protection intact.
 
 Filter the [personal security log](https://github.com/settings/security-log) by `repo:OWNER/REPO`, inspect `repo.access` entries around the UTC timestamp and check what might have been exposed. Rotate affected secrets. Only after review, use the actual item key and fingerprint from the brief:
 

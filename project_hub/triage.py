@@ -146,6 +146,7 @@ def _evaluate_repo(
     now: datetime,
     lang: str,
     watch: VisibilityWatch | None,
+    protected_ids: frozenset[int],
 ) -> tuple[list[AttentionItem], list[AttentionItem], list[str]]:
     urgent: list[AttentionItem] = []
     quick: list[AttentionItem] = []
@@ -158,10 +159,10 @@ def _evaluate_repo(
         gaps.append(f"{repo.full_name} (local): {local.sync_gap}")
 
     published_at = watch.published_at if watch else None
-    if repo.is_private and published_at:
+    if repo.is_private and watch and published_at:
         key = f"{repo.full_name}#publication"
         # Bind review to the event, not to the private observation counter that changes on each sync.
-        fp = _fingerprint("past_exposure", repo.repo_id, published_at)
+        fp = _fingerprint("past_exposure", repo.repo_id, watch.event_ids)
         review = decisions.get(key)
         if not (review and review.action == "ack" and review.fingerprint == fp):
             urgent.append(
@@ -187,7 +188,7 @@ def _evaluate_repo(
             )
 
     # Safety override: expected-private repository became public. Never suppressible.
-    pinned = config.matches(config.expected_private, repo.full_name)
+    pinned = repo.repo_id in protected_ids or config.matches(config.expected_private, repo.full_name)
     if not repo.is_private and (pinned or (watch and watch.seen_private)):
         fp = watch.fingerprint if watch else _fingerprint("visibility_drift", repo.full_name, repo.repo_id)
         urgent.append(
@@ -712,6 +713,7 @@ def evaluate(
     now: datetime,
     *,
     public_watches: dict[int, VisibilityWatch] | None = None,
+    protected_ids: frozenset[int] = frozenset(),
     extra_gaps: list[str] | None = None,
     has_synced: bool = True,
     lang: str | None = None,
@@ -729,7 +731,7 @@ def evaluate(
     for repo in sorted(repos, key=lambda r: r.full_name.lower()):
         local = locals_map.get(repo.full_name)
         r_urgent, r_quick, r_gaps = _evaluate_repo(
-            repo, local, decisions, config, now, effective_lang, (public_watches or {}).get(repo.repo_id)
+            repo, local, decisions, config, now, effective_lang, (public_watches or {}).get(repo.repo_id), protected_ids
         )
         urgent.extend(r_urgent)
         quick.extend(r_quick)

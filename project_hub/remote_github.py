@@ -24,6 +24,7 @@ REMOTE_GAP_CODES = (
     "gh_not_authenticated",
     "remote_discovery_failed",
     "discovery_truncated",
+    "protected_repo_missing",
     "public_events_unavailable",
     "public_events_truncated",
     "graphql_batch_failed",
@@ -117,11 +118,13 @@ def _discover_repos(config: Config, runner: Runner) -> tuple[list[dict[str, Any]
 _PUBLIC_EVENTS_FILTER = (
     'if type != "array" then error("invalid event page") else '
     '{count: length, events: [.[] | select(.type == "PublicEvent") | '
-    '{repo_id: .repo.id, created_at: .created_at}]} end'
+    '{id: .id, repo_id: .repo.id, created_at: .created_at}]} end'
 )
 
 
-def collect_public_events(repos: list[RepoFact], *, runner: Runner = run_gh) -> tuple[dict[int, str], list[str]]:
+def collect_public_events(
+    repos: list[RepoFact], *, runner: Runner = run_gh
+) -> tuple[dict[int, dict[str, str]], list[str]]:
     """Recheck the bounded user feed so late events can arrive out of order."""
     if not repos:
         return {}, []
@@ -130,14 +133,14 @@ def collect_public_events(repos: list[RepoFact], *, runner: Runner = run_gh) -> 
         return {}, ["public_events_unavailable"]
     owner = quote(owners.pop(), safe="")
     scope = {r.repo_id for r in repos}
-    latest: dict[int, str] = {}
+    publications: dict[int, dict[str, str]] = {}
     for page in range(1, 4):  # GitHub retains at most 300 events in the public timeline.
         rc, stdout, _ = runner([
             "api", "--hostname", "github.com", "--method", "GET",
             f"users/{owner}/events/public?per_page=100&page={page}", "--jq", _PUBLIC_EVENTS_FILTER,
         ])
         if rc:
-            return latest, ["public_events_unavailable"]
+            return publications, ["public_events_unavailable"]
         try:
             data = json.loads(stdout)
             count, events = data["count"], data["events"]
@@ -149,12 +152,15 @@ def collect_public_events(repos: list[RepoFact], *, runner: Runner = run_gh) -> 
                     raise ValueError("invalid repository ID")
                 if repo_id in scope:
                     stamp = format_utc(parse_utc(event["created_at"]))
-                    latest[repo_id] = max(latest.get(repo_id, ""), stamp)
+                    event_id = str(event["id"])
+                    if not event_id.isascii() or not event_id.isdigit() or len(event_id) > 32:
+                        raise ValueError("invalid event ID")
+                    publications.setdefault(repo_id, {})[event_id] = stamp
         except (ValueError, TypeError, KeyError, OverflowError):
-            return latest, ["public_events_unavailable"]
+            return publications, ["public_events_unavailable"]
         if count < 100:
-            return latest, []
-    return latest, ["public_events_truncated"]
+            return publications, []
+    return publications, ["public_events_truncated"]
 
 
 def _metadata_fact(raw: dict[str, Any], mode: str, *, sync_gap: str | None = None) -> RepoFact:
@@ -486,6 +492,7 @@ def collect_remote(
     runner: Runner = run_gh,
     *,
     log: EventLogger | None = None,
+    restricted_ids: frozenset[int] = frozenset(),
 ) -> tuple[list[RepoFact], list[str]]:
     """Collect GitHub repository facts using discovery REST + batched GraphQL.
 
@@ -511,13 +518,13 @@ def collect_remote(
                 facts.append(_metadata_fact(raw, "archived"))
                 counts["archived"] += 1
             continue
+        if raw["id"] in restricted_ids or config.matches(config.restricted_repos, full_name):
+            facts.append(_metadata_fact(raw, "restricted"))
+            counts["restricted"] += 1
+            continue
         if config.matches(config.muted_repos, full_name):
             facts.append(_metadata_fact(raw, "muted"))
             counts["muted"] += 1
-            continue
-        if config.matches(config.restricted_repos, full_name):
-            facts.append(_metadata_fact(raw, "restricted"))
-            counts["restricted"] += 1
             continue
         normal_targets.append(raw)
         counts["normal"] += 1

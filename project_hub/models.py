@@ -210,6 +210,7 @@ class VisibilityWatch:
     fingerprint: str
     seen_private: bool
     published_at: str | None = None
+    event_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

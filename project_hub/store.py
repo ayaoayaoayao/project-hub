@@ -23,11 +23,11 @@ from project_hub.models import (
 )
 
 DB_APPLICATION_ID = 0x50485632  # "PHV2"
-DB_USER_VERSION = 1
+DB_USER_VERSION = 2
 TSV_HEADER = "ts\ttarget\taction\treason\tsnooze_until\tevidence\n"
 CI_FAILURE_STATES = frozenset({"FAILURE", "ERROR", "TIMED_OUT"})
 DB_SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
-    "runs": ("id", "started_at", "source", "repo_count", "gap_count", "duration_ms"),
+    "runs": ("id", "started_at", "source", "repo_count", "gap_count", "duration_ms", "gaps_json"),
     "repos": (
         "full_name",
         "repo_id",
@@ -120,7 +120,11 @@ def _ensure_private_dir(path: Path) -> None:
 
 
 class Store:
-    def __init__(self, home: Path, *, restricted_repos: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self, home: Path, *, restricted_repos: frozenset[str] = frozenset(),
+        expected_private: frozenset[str] = frozenset(),
+    ) -> None:
+        self.expected_private = expected_private | restricted_repos
         self.restricted_repos = restricted_repos
         self.home = home.expanduser()
         _ensure_private_dir(self.home)
@@ -134,16 +138,52 @@ class Store:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
-    def _restricted(self, name: str) -> bool:
-        return Config.matches(self.restricted_repos, name)
+    def _bindings(self, conn: sqlite3.Connection) -> set[tuple[int, str]]:
+        # An existing snapshot also seeds identity before the first post-upgrade discovery.
+        bindings = {
+            (row["number"], row["repo"])
+            for row in conn.execute("SELECT number, repo FROM work_items WHERE kind='privacy_binding'")
+            if row["repo"] in self.expected_private
+        }
+        for row in conn.execute("SELECT repo_id, full_name FROM repos WHERE repo_id>0"):
+            for rule in self._matching_rules(row["full_name"]):
+                bindings.add((row["repo_id"], rule))
+        return bindings
+
+    def _matching_rules(self, name: str) -> frozenset[str]:
+        name = name.lower()
+        return self.expected_private.intersection((name, name.rsplit("/", 1)[-1]))
+
+    def protected_ids(self, *, restricted_only: bool = False) -> frozenset[int]:
+        with closing(self._connect()) as conn:
+            return frozenset(
+                rid for rid, rule in self._bindings(conn) if not restricted_only or rule in self.restricted_repos
+            )
+
+    def protection_gaps(self, repos: list[RepoFact]) -> list[str]:
+        with closing(self._connect()) as conn:
+            bindings = self._bindings(conn)
+        visible = {repo.repo_id for repo in repos}
+        matched = {rule for repo in repos for rule in self._matching_rules(repo.full_name)}
+        matched.update(rule for rid, rule in bindings if rid in visible)
+        missing = (self.expected_private - matched) | {rule for rid, rule in bindings if rid not in visible}
+        return [f"{rule}: protected_repo_missing" for rule in sorted(missing)]
+
+    def cached_gaps(self) -> list[str]:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT gaps_json FROM runs WHERE source='remote' ORDER BY id DESC LIMIT 1").fetchone()
+            return json.loads(row[0]) if row else []
 
     def _snapshot(self) -> sqlite3.Connection:
         # Restrict rows before reading titles, counting, or applying LIMIT, even without a new sync.
         conn = self._connect()
-        conn.create_function("restricted", 1, self._restricted)
+        restricted = {rid for rid, rule in self._bindings(conn) if rule in self.restricted_repos}
+        conn.create_function(
+            "restricted", 2, lambda name, rid: rid in restricted or Config.matches(self.restricted_repos, name)
+        )
         conn.executescript("""
             CREATE TEMP VIEW detail_repos AS
-                SELECT full_name FROM repos WHERE mode='normal' AND NOT restricted(full_name);
+                SELECT full_name FROM repos WHERE mode='normal' AND NOT restricted(full_name, repo_id);
             CREATE TEMP VIEW visible_items AS
                 SELECT * FROM work_items WHERE repo IN detail_repos;
             CREATE TEMP VIEW visible_locals AS
@@ -175,7 +215,8 @@ class Store:
                             source TEXT NOT NULL,
                             repo_count INTEGER NOT NULL,
                             gap_count INTEGER NOT NULL,
-                            duration_ms INTEGER NOT NULL
+                            duration_ms INTEGER NOT NULL,
+                            gaps_json TEXT NOT NULL DEFAULT '[]'
                         );
 
                         CREATE TABLE repos (
@@ -247,6 +288,12 @@ class Store:
                         CREATE INDEX idx_work_items_kind_seen ON work_items(kind, last_seen_at);
                         """
                     )
+            elif app_id == DB_APPLICATION_ID and version == 1:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+                        conn.execute("ALTER TABLE runs ADD COLUMN gaps_json TEXT NOT NULL DEFAULT '[]'")
+                        conn.execute(f"PRAGMA user_version={DB_USER_VERSION}")
             elif (app_id, version) != (DB_APPLICATION_ID, DB_USER_VERSION):
                 raise ValueError("unsupported or incompatible project-hub database")
         with suppress(OSError):
@@ -256,6 +303,58 @@ class Store:
         with closing(self._connect()) as conn:
             return conn.execute("SELECT 1 FROM runs WHERE source='remote' LIMIT 1").fetchone() is not None
 
+    def _save_visibility(
+        self, conn: sqlite3.Connection, repos: list[RepoFact], synced_at: str, publications: dict[int, dict[str, str]]
+    ) -> None:
+        bindings = self._bindings(conn)
+        for repo in repos:
+            bindings.update((repo.repo_id, rule) for rule in self._matching_rules(repo.full_name))
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
+            VALUES (?, ?, 'privacy_binding', ?, 'open', ?, ?)
+            """,
+            ((f"policy:{rid}:{rule}", rule, rid, synced_at, synced_at) for rid, rule in bindings),
+        )
+        # Seed from pre-upgrade snapshots before overwriting or pruning them.
+        conn.execute("""
+            INSERT OR IGNORE INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
+            SELECT 'private:' || repo_id, full_name, 'private_watch', 1, 'open', last_synced_at, last_synced_at
+            FROM repos WHERE is_private=1 AND repo_id>0
+        """)
+        # Zero means public on first observation, pending explicit review.
+        conn.executemany(
+            """
+            INSERT INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
+            VALUES (?, ?, 'private_watch', ?, 'open', ?, ?)
+            ON CONFLICT(item_key) DO UPDATE SET
+                repo=excluded.repo, number=work_items.number+1, last_seen_at=excluded.last_seen_at,
+                state='open', closed_at=NULL
+            WHERE excluded.number=1
+            """,
+            (
+                (f"private:{r.repo_id}", r.full_name, int(r.is_private), synced_at, synced_at)
+                for r in repos if r.repo_id > 0
+            ),
+        )
+        # Deduplicate by GitHub event ID, never by local acknowledgement time.
+        for repo in repos:
+            for event_id, occurred in publications.get(repo.repo_id, {}).items():
+                inserted = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO work_items
+                        (item_key, repo, kind, number, state, first_seen_at, updated_at, last_seen_at)
+                    VALUES (?, ?, 'public_event', ?, 'open', ?, ?, ?)
+                    """,
+                    (f"publication:{repo.repo_id}:{event_id}", repo.full_name, repo.repo_id,
+                     synced_at, occurred, synced_at),
+                )
+                if inserted.rowcount:
+                    conn.execute(
+                        "UPDATE work_items SET state='open', number=number+1, closed_at=NULL WHERE item_key=?",
+                        (f"private:{repo.repo_id}",),
+                    )
+
     def save_remote(
         self,
         repos: list[RepoFact],
@@ -263,42 +362,14 @@ class Store:
         duration_ms: int,
         *,
         complete_discovery: bool = True,
-        publications: dict[int, str] | None = None,
+        publications: dict[int, dict[str, str]] | None = None,
+        gaps: list[str] | None = None,
     ) -> int:
         gap_count = sum(1 for r in repos if r.sync_gap)
         active_names = {r.full_name for r in repos}
         with closing(self._connect()) as conn, conn:
-            # Seed from pre-upgrade snapshots before overwriting or pruning them.
-            conn.execute("""
-                INSERT OR IGNORE INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
-                SELECT 'private:' || repo_id, full_name, 'private_watch', 1, 'open', last_synced_at, last_synced_at
-                FROM repos WHERE is_private=1 AND repo_id>0
-            """)
-            # Zero means public on first observation, pending explicit review.
-            # Retain the last confirmation time to reject delayed events from before it.
-            conn.executemany(
-                """
-                INSERT INTO work_items (item_key, repo, kind, number, state, first_seen_at, last_seen_at)
-                VALUES (?, ?, 'private_watch', ?, 'open', ?, ?)
-                ON CONFLICT(item_key) DO UPDATE SET
-                    repo=excluded.repo, number=work_items.number+1, last_seen_at=excluded.last_seen_at,
-                    state='open'
-                WHERE excluded.number=1
-                """,
-                (
-                    (f"private:{r.repo_id}", r.full_name, int(r.is_private), synced_at, synced_at)
-                    for r in repos if r.repo_id > 0
-                ),
-            )
-            # One latest publication per ID. Replays cannot reopen confirmed incidents.
-            conn.executemany(
-                """
-                UPDATE work_items SET updated_at=:published, state='open', number=number+1
-                WHERE item_key=:key AND kind='private_watch'
-                  AND COALESCE(updated_at, '') < :published AND COALESCE(closed_at, '') < :published
-                """,
-                ({"key": f"private:{rid}", "published": stamp} for rid, stamp in (publications or {}).items()),
-            )
+            conn.execute("BEGIN IMMEDIATE")
+            self._save_visibility(conn, repos, synced_at, publications or {})
             for repo in repos:
                 branches_payload = json.dumps(
                     [{"name": b.name, "committed_at": b.committed_at} for b in repo.extra_branches],
@@ -459,8 +530,9 @@ class Store:
                         conn.execute("DELETE FROM local_state WHERE repo=?", (stale_name,))
 
             cursor = conn.execute(
-                "INSERT INTO runs (started_at, source, repo_count, gap_count, duration_ms) VALUES (?, 'remote', ?, ?, ?)",
-                (synced_at, len(repos), gap_count, duration_ms),
+                """INSERT INTO runs (started_at, source, repo_count, gap_count, duration_ms, gaps_json)
+                   VALUES (?, 'remote', ?, ?, ?, ?)""",
+                (synced_at, len(repos), gap_count + len(gaps or []), duration_ms, json.dumps(gaps or [])),
             )
             return int(cursor.lastrowid)
 
@@ -530,8 +602,8 @@ class Store:
                 )
 
             repos: list[RepoFact] = []
-            for row in conn.execute("SELECT * FROM repos ORDER BY lower(full_name)"):
-                if row["mode"] == "restricted" or (row["mode"] == "normal" and self._restricted(row["full_name"])):
+            for row in conn.execute("SELECT *, restricted(full_name, repo_id) AS protected FROM repos ORDER BY lower(full_name)"):
+                if row["mode"] == "restricted" or row["protected"]:
                     repos.append(RepoFact(
                         full_name=row["full_name"],
                         repo_id=int(row["repo_id"]),
@@ -650,17 +722,25 @@ class Store:
 
     def public_watches(self) -> dict[int, VisibilityWatch]:
         with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            events: dict[int, dict[str, str]] = {}
+            for event in conn.execute(
+                "SELECT number, item_key, updated_at FROM work_items WHERE kind='public_event' AND state='open'"
+            ):
+                events.setdefault(event["number"], {})[event["item_key"]] = event["updated_at"]
             rows = conn.execute("""
-                SELECT r.repo_id, w.item_key, w.number, w.updated_at FROM repos r
+                SELECT r.repo_id, w.item_key, w.number FROM repos r
                 JOIN work_items w ON w.item_key='private:' || r.repo_id
-                WHERE w.kind='private_watch' AND w.state='open' AND (r.is_private=0 OR w.updated_at IS NOT NULL)
+                WHERE w.kind='private_watch' AND w.state='open'
             """)
-            return {
-                row["repo_id"]: VisibilityWatch(
-                    self._watch_fingerprint(row), seen_private=row["number"] > 0, published_at=row["updated_at"]
+            watches = {}
+            for row in rows:
+                pending = events.get(row["repo_id"], {})
+                watches[row["repo_id"]] = VisibilityWatch(
+                    self._watch_fingerprint(row), seen_private=row["number"] > 0,
+                    published_at=max(pending.values(), default=None), event_ids=tuple(sorted(pending)),
                 )
-                for row in rows
-            }
+            return watches
 
     def confirm_public(self, decision: Decision, evidence: str = "") -> None:
         """Close just this watch, never install a lasting suppression decision."""
@@ -669,7 +749,7 @@ class Store:
             # Reject ambiguous names left by a partial discovery during a rename.
             watch = conn.execute(
                 """
-                SELECT w.item_key, w.number FROM repos r
+                SELECT r.repo_id, w.item_key, w.number FROM repos r
                 JOIN work_items w ON w.item_key='private:' || r.repo_id
                 WHERE r.full_name=? AND r.is_private=0 AND w.kind='private_watch' AND w.state='open'
                   AND NOT EXISTS (SELECT 1 FROM repos a WHERE a.repo_id=r.repo_id AND a.full_name<>r.full_name)
@@ -678,8 +758,14 @@ class Store:
             ).fetchone()
             if not watch or self._watch_fingerprint(watch) != decision.fingerprint:
                 raise ValueError("no matching public exposure in the current snapshot")
+            if any(rid == watch["repo_id"] for rid, _ in self._bindings(conn)):
+                raise ValueError("cannot override a protected repository ID")
             conn.execute(
-                "UPDATE work_items SET state='closed', closed_at=?, updated_at=NULL WHERE item_key=?",
+                "UPDATE work_items SET state='closed', closed_at=? WHERE kind='public_event' AND number=? AND state='open'",
+                (decision.created_at, watch["repo_id"]),
+            )
+            conn.execute(
+                "UPDATE work_items SET state='closed', closed_at=? WHERE item_key=?",
                 (decision.created_at, watch["item_key"]),
             )
             self._append_tsv(decision.created_at, decision.target_key, "confirm-public", decision.reason, None, evidence)
