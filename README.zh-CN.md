@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **零第三方运行时依赖**：仅需 Python 3.10+ 标准库与已登录的 [`gh`](https://cli.github.com/) CLI。
-- **两步远端采集**：1 次 REST 仓库发现 + 批量 GraphQL 查询（每批 20 仓）；仅当 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓定向回退 Actions REST 查询。
+- **只读远端采集**：REST 仓库发现、批量 GraphQL 查询（每批 20 仓）和最多 3 页个人公开事件补查；仅当 `statusCheckRollup` 返回 `FORBIDDEN` 时对该仓定向回退 Actions REST 查询。
 - **结构级隐私隔离**：`restricted_repos` 在代码结构上被排除出 GraphQL 详情查询，仅保留可见性、推送时间与开放计数，不读取标题与正文。预期私有仓意外变为公开会触发**不可静音**的 `visibility_drift` 告警。
 - **并发本地 Git 检查（兼容子模块）**：只读并发检测未提交修改、未跟踪文件、未推送提交以及 Git 子模块脏状态/指针漂移，禁用 hooks、fsmonitor 与网络协议。
 - **决策记忆**：五张正规 SQLite 关系表 + 追加写 `decisions.tsv`，支持 `snooze`、`mute`、`ack` 与 `maintenance`；到期或状态变化时自动重新唤醒。
@@ -39,6 +39,49 @@ project-hub init
 
 配置模板见 [examples/config.json](examples/config.json)，支持通过 `$PROJECT_HUB_CONFIG` / `$PROJECT_HUB_HOME` 或 `--config` / `--home` 指定仓库外路径。
 
+## 新私有仓库的公开告警
+
+每次同步都会按 GitHub 仓库 ID 在本地记住见过的私有仓库。以后即使改名或暂时失去访问权限，只要再次看到同一仓库处于公开状态，简报就会持续发出紧急告警 `visibility_drift`。
+
+首次同步时，请逐个核实现有公开仓库。此后每个新发现的公开仓库都会出现在待确认列表（`public_review`），即使它在两次巡检之间创建并公开。若已有紧急告警，只显示紧急告警。两种提醒都不能静音。确认后，同一仓库改名无需重复确认，同名新仓库则需要重新确认。
+
+个人账号请保持 `owner` 为空，沿用同一个 Project Hub 数据目录，并确保只读凭据能访问新仓库。未纳入巡检的仓库（默认包括归档仓库）和两次巡检之间短暂的可见性变化可能漏报。
+
+若确实是主动公开，先在 GitHub 核实，再运行 `project-hub brief --sync --json`，用本次告警的目标和指纹确认：
+
+```sh
+project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason '确认主动开源'
+```
+
+确认只记在本地，不修改 GitHub。下次同步看到它转回私有后会重新保护。`expected_private` 和 `restricted_repos` 的显式保护不能通过此操作解除。
+
+配置过的保护规则会绑定到仓库 ID。只要原规则仍在配置中，仓库改名后仍受保护。受保护仓库不可见时会报告 `protected_repo_missing`。请核实账号权限、改名或转移情况，再按需更新配置。升级前请备份，首次运行会为旧数据库增加一列，让缓存简报保留同步时的覆盖缺口。
+
+### 如何核实两次巡检之间的公开记录
+
+同一次 `sync` 或 `brief --sync` 会自动补查仓库所有者的公开事件流，按本次巡检的仓库 ID 匹配，仅记录公开事件 ID 及时间信息。确认只覆盖当时已看到的事件，迟到的新事件仍会提醒。无需另建定时任务。缓存简报不联网。
+
+- **仍然公开**时，事件证据并入 `visibility_drift`，不重复提醒。
+- **已恢复私有**时，`past_exposure` 会提示曾经公开及最近一次公开的 UTC 时间。核查个人安全日志和当时可见的内容，必要时轮换密钥。确认已审阅后，使用简报中的目标和指纹记录 `ack`。普通静音无效，后续新事件会再次提醒。
+- **接口失败或读满 300 条**时，报告覆盖缺口并返回退出码 2，继续检查仓库当前状态。账号活动流可能缺少其他人操作或已转回私有的记录。
+
+```sh
+project-hub decide 'example/app#publication' --action ack --fingerprint '<fingerprint>' --reason '已核实安全日志和暴露范围'
+```
+
+下表用于区分证据。程序只提取 `PublicEvent`，个人安全日志按需人工查看。
+
+| GitHub 记录 | 可以判断什么 | 不能判断什么 |
+|---|---|---|
+| `PublicEvent` | 仓库曾从私有变为公开，可按 `repo.id`、`actor.login` 和 `created_at` 核实仓库、操作者与时间 | 是否仍公开、是否有人下载过代码 |
+| `CreateEvent` | `payload.ref_type` 为 `repository` 时代表创建仓库，另两种取值为分支和标签 | 不能据此认定私有转公开 |
+| `PushEvent`、`ForkEvent` | 分别记录推送与派生仓库 | 不能据此认定可见性曾发生变化 |
+| 个人安全日志 `repo.access` | 仓库可见性曾发生变化，需核对操作详情和先后顺序 | 仅凭事件名不能判断变化方向 |
+
+[GitHub 事件类型](https://docs.github.com/en/rest/using-the-rest-api/github-event-types)中的 `public` 字段表示事件本身是否公开。[用户公开事件流](https://docs.github.com/en/rest/activity/events#list-public-events-for-a-user)只保留最近 30 天内最多 300 条事件，可能延迟 30 秒至 6 小时。查不到记录不能排除短暂公开。
+
+如需追溯，在 GitHub 的 Settings → Security log 中用 `repo:OWNER/REPO` 筛选，检查最近 90 天的 [repo.access](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/security-log-events#repo) 记录。参见[个人安全日志说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/reviewing-your-security-log)。
+
 ## 常用命令
 
 `--config`、`--home`、`--lang {en,zh}`、`--json`（出错时同样返回结构化可恢复 JSON）、`-v`/`--verbose`（向 `stderr` 输出脱敏 JSONL 诊断事件，不写盘）均支持放在子命令之前或之后：
@@ -52,7 +95,7 @@ project-hub brief [--sync] [--no-local]                  # 输出默认静音的
 project-hub snooze <target> --days 7 [--dry-run]         # 暂缓提醒（到期或状态变化自动唤醒）
 project-hub mute <target> [--dry-run]                    # 静音非安全类提醒
 project-hub unmute <target> [--dry-run]                  # 取消静音或暂缓
-project-hub decide <target> --action <...> [--dry-run]   # 记录 ack / maintenance / mute / snooze
+project-hub decide <target> --action <...> [--dry-run]   # 记录 ack / maintenance / mute / snooze / confirm-public
 project-hub decisions                                    # 查看当前生效中的所有决策
 project-hub stats --days 30                              # 查询历史活跃度、收尾数、CI 失败与本地未推
 project-hub backup /path/outside/repo/bak.db [--dry-run] # 创建一致性 SQLite 备份（独占写入 0600）

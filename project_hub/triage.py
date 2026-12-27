@@ -13,6 +13,7 @@ from project_hub.models import (
     Decision,
     LocalFact,
     RepoFact,
+    VisibilityWatch,
     WorkItemFact,
     format_utc,
     parse_utc,
@@ -23,6 +24,7 @@ DEPENDABOT_AUTHORS = frozenset({"dependabot", "dependabot[bot]", "app/dependabot
 TRIAGE_LEVELS = ("urgent", "quick")
 URGENT_KINDS = (
     "visibility_drift",
+    "past_exposure",
     "ci_failure",
     "pr_stack",
     "pr_urgent",
@@ -30,6 +32,7 @@ URGENT_KINDS = (
     "local_unpushed_or_dirty",
 )
 QUICK_KINDS = (
+    "public_review",
     "pr_ready",
     "pr_draft_stale",
     "open_issue",
@@ -37,7 +40,7 @@ QUICK_KINDS = (
     "inactive_repo",
     "local_unpushed_or_dirty",
 )
-DECISION_ACTIONS = ("ack", "maintenance", "mute", "snooze")
+DECISION_ACTIONS = ("ack", "confirm-public", "maintenance", "mute", "snooze")
 TRIAGE_GAP_CODES = ("not_synced_yet",)
 
 
@@ -47,7 +50,7 @@ def triage_contract() -> dict[str, object]:
         "levels": list(TRIAGE_LEVELS),
         "urgent_kinds": list(URGENT_KINDS),
         "quick_kinds": list(QUICK_KINDS),
-        "unmuteable_kinds": ["visibility_drift"],
+        "unmuteable_kinds": ["visibility_drift", "public_review", "past_exposure"],
         "decision_actions": list(DECISION_ACTIONS),
         "gap_codes": list(TRIAGE_GAP_CODES),
     }
@@ -142,6 +145,8 @@ def _evaluate_repo(
     config: Config,
     now: datetime,
     lang: str,
+    watch: VisibilityWatch | None,
+    protected_ids: frozenset[int],
 ) -> tuple[list[AttentionItem], list[AttentionItem], list[str]]:
     urgent: list[AttentionItem] = []
     quick: list[AttentionItem] = []
@@ -153,9 +158,39 @@ def _evaluate_repo(
     if local and local.sync_gap:
         gaps.append(f"{repo.full_name} (local): {local.sync_gap}")
 
+    published_at = watch.published_at if watch else None
+    if repo.is_private and watch and published_at:
+        key = f"{repo.full_name}#publication"
+        # Bind review to the event, not to the private observation counter that changes on each sync.
+        fp = _fingerprint("past_exposure", repo.repo_id, watch.event_ids)
+        review = decisions.get(key)
+        if not (review and review.action == "ack" and review.fingerprint == fp):
+            urgent.append(
+                AttentionItem(
+                    level="urgent",
+                    item_key=key,
+                    repo=repo.full_name,
+                    kind="past_exposure",
+                    summary=_t(lang, f"{short} was made public and is now private", f"{short} 曾转为公开，当前为私有"),
+                    recommendation=_t(
+                        lang,
+                        "Check repo.access in your GitHub security log and review exposed secrets before acknowledging.",
+                        "请核查 GitHub 个人安全日志中的 repo.access 和可能暴露的密钥，再确认已审阅。",
+                    ),
+                    evidence=f"PublicEvent {published_at} · https://github.com/settings/security-log",
+                    risk=_t(
+                        lang,
+                        "Code may have been copied while public.",
+                        "公开期间代码可能已被复制。",
+                    ),
+                    fingerprint=fp,
+                )
+            )
+
     # Safety override: expected-private repository became public. Never suppressible.
-    if config.matches(config.expected_private, repo.full_name) and not repo.is_private:
-        fp = _fingerprint("visibility_drift", repo.full_name, repo.is_private)
+    pinned = repo.repo_id in protected_ids or config.matches(config.expected_private, repo.full_name)
+    if not repo.is_private and (pinned or (watch and watch.seen_private)):
+        fp = watch.fingerprint if watch else _fingerprint("visibility_drift", repo.full_name, repo.repo_id)
         urgent.append(
             AttentionItem(
                 level="urgent",
@@ -169,16 +204,47 @@ def _evaluate_repo(
                 ),
                 recommendation=_t(
                     lang,
-                    "Verify repository visibility immediately and restore private access (or update expected_private)",
-                    "立即核对仓库可见性并恢复为私有（或更新 expected_private）",
+                    "Verify visibility immediately. Restore private access or review the explicit privacy policy.",
+                    "立即核对可见性，恢复私有或检查显式隐私配置。",
+                ) if pinned else _t(
+                    lang,
+                    "Restore private access immediately. Use confirm-public only for intentional publication.",
+                    "立即核对并恢复私有。仅在确认是主动公开时使用 confirm-public。",
                 ),
-                evidence=repo.url or repo.full_name,
+                evidence=(repo.url or repo.full_name) + (f" · PublicEvent {published_at}" if published_at else ""),
                 risk=_t(
                     lang,
                     "High risk: private code or config may be exposed",
                     "高风险：可能暴露私有代码或配置",
                 ),
                 fingerprint=fp,
+                next_actions=(),
+            )
+        )
+    elif not repo.is_private and watch:
+        quick.append(
+            AttentionItem(
+                level="quick",
+                item_key=f"{repo.full_name}#visibility",
+                repo=repo.full_name,
+                kind="public_review",
+                summary=_t(
+                    lang,
+                    f"{short} is public and awaiting your review",
+                    f"{short} 当前公开，尚待你确认",
+                ),
+                recommendation=_t(
+                    lang,
+                    "Check on GitHub. Use confirm-public only if the repository should be public.",
+                    "请在 GitHub 核实。仅在确定该仓库应当公开时使用 confirm-public。",
+                ),
+                evidence=repo.url or repo.full_name,
+                risk=_t(
+                    lang,
+                    "Anyone can read the code. Previous visibility is unknown.",
+                    "任何人都可读取代码，尚无证据判断此前是否私有。",
+                ),
+                fingerprint=watch.fingerprint,
                 next_actions=(),
             )
         )
@@ -646,6 +712,8 @@ def evaluate(
     config: Config,
     now: datetime,
     *,
+    public_watches: dict[int, VisibilityWatch] | None = None,
+    protected_ids: frozenset[int] = frozenset(),
     extra_gaps: list[str] | None = None,
     has_synced: bool = True,
     lang: str | None = None,
@@ -662,7 +730,9 @@ def evaluate(
 
     for repo in sorted(repos, key=lambda r: r.full_name.lower()):
         local = locals_map.get(repo.full_name)
-        r_urgent, r_quick, r_gaps = _evaluate_repo(repo, local, decisions, config, now, effective_lang)
+        r_urgent, r_quick, r_gaps = _evaluate_repo(
+            repo, local, decisions, config, now, effective_lang, (public_watches or {}).get(repo.repo_id), protected_ids
+        )
         urgent.extend(r_urgent)
         quick.extend(r_quick)
         gaps.extend(r_gaps)

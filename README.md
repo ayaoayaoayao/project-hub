@@ -9,7 +9,7 @@ When you maintain a dozen repositories across personal machines and AI coding ag
 ## Why Project Hub?
 
 - **Zero runtime dependencies**: Python 3.10+ standard library + authenticated [`gh`](https://cli.github.com/) CLI.
-- **2-request GitHub sync**: 1 REST discovery call + 1 batched GraphQL query (20 repos per batch), with a targeted Actions REST fallback only when `statusCheckRollup` returns `FORBIDDEN`.
+- **Read-only GitHub sync** uses REST discovery, batched GraphQL (20 repos per batch) and up to three pages of public user events. A targeted Actions REST fallback runs only when `statusCheckRollup` returns `FORBIDDEN`.
 - **Structural privacy isolation**: `restricted_repos` are structurally excluded from GraphQL detail queries — only visibility, push timestamp, and open count are read, never titles or content. Expected-private repositories turning public raise an **unmuteable** `visibility_drift` alert.
 - **Concurrent local Git checks (including submodules)**: Read-only scan for dirty files, untracked files, unpushed commits, and Git submodule drift/dirty state — with hooks, fsmonitor, and network protocols disabled.
 - **Decision memory**: Normalized 5-table SQLite database + append-only `decisions.tsv` supporting `snooze`, `mute`, `ack`, and `maintenance`. Snoozed items wake up automatically when expired or when their state changes.
@@ -71,6 +71,36 @@ project-hub init
 
 Edit `local_roots`, `restricted_repos`, `expected_private`, `muted_repos`, and `thresholds` (see [examples/config.json](examples/config.json)). Private config, SQLite state, and backups are always kept outside any repository working tree.
 
+### Private repository alerts
+
+Each sync remembers private repositories by GitHub ID in the local database. If the same ID appears public later, every brief that sees it public raises an urgent `visibility_drift`, even after a rename or a gap in access.
+
+On the first sync, review each existing public repository once. After that, each new public ID also gets a `public_review` in the quick list unless an urgent alert already applies. This asks whether publication was intentional without assuming a prior private state. Neither alert can be muted. Confirmed IDs stay quiet about visibility across renames, and a different ID reusing a name needs its own review.
+
+Keep `owner` unset for authenticated discovery and reuse the same Project Hub home. The credential must cover new repositories. Repositories excluded from discovery (including archived ones by default) and visibility changes between scans can go undetected.
+
+If a publication was intentional, verify it on GitHub, run `project-hub brief --sync --json` and use that alert's exact target and fingerprint:
+
+```sh
+project-hub decide 'example/app#visibility' --action confirm-public --fingerprint '<fingerprint>' --reason 'Intentional release'
+```
+
+This records your review locally for that repository ID. The next private observation restores protection. Neither `expected_private` nor `restricted_repos` can be overridden this way.
+
+Configured privacy rules follow repository IDs through renames while their original selector remains configured. Missing protected repositories raise `protected_repo_missing`. Verify access and update the configuration if the move was intentional. Back up the database before upgrading. The first run adds a column to preserve coverage gaps in cached briefs.
+
+### Checking for exposure between scans
+
+The same sync looks for [PublicEvent](https://docs.github.com/en/rest/using-the-rest-api/github-event-types#publicevent) in the owner's public activity. It records only publication IDs and timing metadata for in-scope repositories. Each previously unseen event prompts a review, including delayed events that occurred before an earlier confirmation. If currently public, the event strengthens the existing visibility alert. If now private, an urgent `past_exposure` asks you to review the incident. Acknowledging it leaves future protection intact.
+
+Filter the [personal security log](https://github.com/settings/security-log) by `repo:OWNER/REPO`, inspect `repo.access` entries around the UTC timestamp and check what might have been exposed. Rotate affected secrets. Only after review, use the actual item key and fingerprint from the brief:
+
+```sh
+project-hub decide 'example/app#publication' --action ack --fingerprint '<fingerprint>' --reason 'Security log reviewed'
+```
+
+The [public feed](https://docs.github.com/en/rest/activity/events#list-public-events-for-a-user) covers at most 300 recent events within 30 days. Events may be delayed, disappear or be absent for actions by another account. Missing history cannot prove safety. A failed or full three-page scan reports a coverage gap (exit 2) while retaining current checks. The CLI never accesses personal security logs.
+
 ### Sample Output
 
 When everything is healthy:
@@ -109,7 +139,7 @@ All commands accept `--config`, `--home`, `--lang {en,zh}`, `--json` (including 
 | `project-hub snooze <target> --days 7 [--dry-run]` | Temporarily suppress a repo or item until expiry/change |
 | `project-hub mute <target> [--dry-run]` | Mute non-security alerts for a repo or item |
 | `project-hub unmute <target> [--dry-run]` | Remove a stored decision |
-| `project-hub decide <target> --action <...> [--dry-run]` | Record `ack`, `maintenance`, `mute`, or `snooze` with reason |
+| `project-hub decide <target> --action <...> [--dry-run]` | Record `ack`, `maintenance`, `mute`, `snooze`, or `confirm-public` with reason |
 | `project-hub decisions` | List active triage decisions |
 | `project-hub stats --days 30` | Query historical sync, closure, CI failure, and local drift metrics |
 | `project-hub backup <output.db> [--dry-run]` | Create a consistent SQLite backup (`O_EXCL`, `0600`) |

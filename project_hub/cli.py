@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -29,9 +30,9 @@ from project_hub.models import (
     resolve_config_path,
     validate_target_key,
 )
-from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_remote, run_gh
+from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_public_events, collect_remote, run_gh
 from project_hub.store import Store, storage_contract
-from project_hub.triage import brief_to_dict, evaluate, format_brief_text, triage_contract
+from project_hub.triage import DECISION_ACTIONS, brief_to_dict, evaluate, format_brief_text, triage_contract
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EventLogger = Callable[[dict[str, Any]], None]
@@ -154,13 +155,13 @@ def _build_parser() -> tuple[_StructuredArgumentParser, dict[str, tuple[str, _St
     decide_cmd.add_argument("target", help="repo name or item key")
     decide_cmd.add_argument(
         "--action",
-        choices=["ack", "maintenance", "mute", "snooze"],
+        choices=DECISION_ACTIONS,
         required=True,
         help="decision action",
     )
     decide_cmd.add_argument("--days", type=int, default=7, help="days when action=snooze")
     decide_cmd.add_argument("--reason", required=True, help="reason recorded in decisions ledger")
-    decide_cmd.add_argument("--fingerprint", default=None, help="optional fingerprint for ack/snooze")
+    decide_cmd.add_argument("--fingerprint", default=None, help="required for confirm-public, optional for ack/snooze")
     decide_cmd.add_argument("--evidence", default="", help="optional evidence link or note")
     decide_cmd.add_argument("--dry-run", action="store_true", help="validate inputs without modifying local state")
 
@@ -303,10 +304,18 @@ def _run_sync(
     now = now_utc()
     stamp = format_utc(now)
     t0 = time.monotonic()
-    repos, global_gaps = collect_remote(config, runner=gh_runner, log=log)
+    repos, global_gaps = collect_remote(
+        config, runner=gh_runner, log=log, restricted_ids=store.protected_ids(restricted_only=True)
+    )
+    publications, event_gaps = collect_public_events(repos, runner=gh_runner)
     remote_ms = int((time.monotonic() - t0) * 1000)
     if repos or not global_gaps:
-        store.save_remote(repos, stamp, remote_ms, complete_discovery=not global_gaps)
+        complete = not global_gaps
+        global_gaps.extend(event_gaps)
+        global_gaps.extend(store.protection_gaps(repos))
+        store.save_remote(
+            repos, stamp, remote_ms, complete_discovery=complete, publications=publications, gaps=global_gaps,
+        )
     if log:
         log({"event": "sync_remote", "repos": len(repos), "gaps": len(global_gaps), "duration_ms": remote_ms})
 
@@ -531,6 +540,21 @@ def main(
                 as_json=args.json,
                 next_command="project-hub brief --json",
             )
+        if args.command == "decide" and args.action == "confirm-public":
+            if (
+                not re.fullmatch(r"[^/#]+/[^/#]+#visibility", clean_target)
+                or not re.fullmatch(r"[0-9a-f]{12}", args.fingerprint or "")
+                or not args.reason.strip()
+            ):
+                return _emit_error(
+                    "invalid_input", "confirm-public requires owner/repo#visibility, a fingerprint and a reason",
+                    as_json=args.json, next_command="project-hub brief --sync --json",
+                )
+            if config.matches(config.expected_private, clean_target.removesuffix("#visibility")):
+                return _emit_error(
+                    "invalid_input", "cannot override expected_private or restricted_repos",
+                    as_json=args.json,
+                )
         if args.dry_run:
             if args.command == "snooze":
                 if args.days < 1:
@@ -639,7 +663,7 @@ def main(
             )
 
     try:
-        store = Store(safe_home, restricted_repos=config.restricted_repos)
+        store = Store(safe_home, restricted_repos=config.restricted_repos, expected_private=config.expected_private)
     except (OSError, ValueError) as exc:
         return _emit_error(
             "store_error",
@@ -682,6 +706,7 @@ def main(
                 decisions = {item.target_key: item for item in store.list_decisions()}
             else:
                 repos, locals_map, decisions = store.load_state()
+                global_gaps = store.cached_gaps()
                 if args.no_local:
                     locals_map = {}
             brief = evaluate(
@@ -690,6 +715,8 @@ def main(
                 decisions,
                 config,
                 now,
+                public_watches=store.public_watches(),
+                protected_ids=store.protected_ids(),
                 extra_gaps=global_gaps,
                 has_synced=store.has_remote_sync(),
                 lang=lang,
@@ -764,7 +791,10 @@ def main(
                 fingerprint=args.fingerprint,
                 created_at=stamp,
             )
-            store.set_decision(decision, evidence=args.evidence)
+            if args.action == "confirm-public":
+                store.confirm_public(decision, evidence=args.evidence)
+            else:
+                store.set_decision(decision, evidence=args.evidence)
             _emit(
                 {"target": clean_target, "action": args.action, "snooze_until": until, "dry_run": False},
                 _t(lang, f"recorded {args.action} for {clean_target}", f"已为 {clean_target} 记录 {args.action}"),

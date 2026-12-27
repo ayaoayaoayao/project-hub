@@ -17,6 +17,8 @@ from project_hub.models import LocalFact
 def _mock_gh(args: list[str]) -> tuple[int, str, str]:
     if args[:3] == ["api", "--hostname", "github.com"] and args[3] == "user":
         return 0, "example-user\n", ""
+    if args[1] == "--hostname" and "/events/public" in args[5]:
+        return 0, '{"count":0,"events":[]}', ""
     if args[1] == "--hostname":
         return 0, json.dumps([
             {
@@ -109,7 +111,18 @@ class TestCLI(unittest.TestCase):
                     repo_root=fake_repo,
                 )
             self.assertEqual(rc, 0)
-            self.assertEqual(len(json.loads(out.getvalue())["quick"]), 1)
+            quick = {item["kind"]: item for item in json.loads(out.getvalue())["quick"]}
+            self.assertEqual(set(quick), {"public_review", "open_issue"})
+            review = quick["public_review"]
+            self.assertEqual(review["next_actions"], [])
+            with redirect_stdout(io.StringIO()):
+                rc = main(
+                    ["decide", review["item_key"], "--action", "confirm-public", "--reason", "public by design",
+                     "--fingerprint", review["fingerprint"], "--home", str(home)],
+                    gh_runner=_mock_gh,
+                    repo_root=fake_repo,
+                )
+            self.assertEqual(rc, 0)
 
             # Mute -> decisions list -> quiet brief in Chinese -> backup.
             with redirect_stdout(io.StringIO()):
@@ -162,6 +175,165 @@ class TestCLI(unittest.TestCase):
                 stats = read("stats")
                 self.assertEqual(stats["longest_open_items"], [])
                 self.assertEqual(stats["unpushed_locals"], [])
+
+    def test_private_watch_follows_identity_and_confirmation_is_one_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text('{"muted_repos": ["app", "renamed"]}', encoding="utf-8")
+            flags = ["--config", str(config), "--home", str(Path(tmp) / "state"), "--json"]
+            repo = {"id": 7, "full_name": "example/app", "private": False}
+
+            def runner(args):
+                self.assertIn("GET", args)
+                if "/events/public" in args[5]:
+                    return 0, '{"count":0,"events":[]}', ""
+                return 0, json.dumps([repo] if repo else []), ""
+
+            def run(*args, expected=0):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=runner), expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            sync = ("brief", "--sync", "--no-local")
+            (review,) = run(*sync)["quick"]
+            self.assertEqual(review["kind"], "public_review")
+            self.assertEqual(run("brief")["quick"], [review])
+            run("decide", review["item_key"], "--action", "confirm-public",
+                "--reason", "reviewed baseline", "--fingerprint", review["fingerprint"])
+            repo["full_name"] = "example/renamed"
+            self.assertTrue(run(*sync)["is_quiet"])
+            repo["full_name"] = "example/app"
+            repo["private"] = True
+            self.assertFalse(run(*sync)["urgent"])
+            repo.clear()  # A missing observation must not forget the private baseline.
+            self.assertFalse(run(*sync)["urgent"])
+            repo.update(id=8, full_name="example/app", private=False)
+            replacement = run(*sync)  # Reused name, unrelated repository.
+            self.assertFalse(replacement["urgent"])
+            (pending,) = replacement["quick"]
+            self.assertEqual(pending["kind"], "public_review")
+            self.assertNotEqual(pending["fingerprint"], review["fingerprint"])
+            repo.update(id=7, full_name="example/renamed")
+            exposed = run(*sync)
+            self.assertFalse(exposed["quick"])
+            (alert,) = exposed["urgent"]
+            self.assertEqual(alert["kind"], "visibility_drift")
+            self.assertEqual(alert["item_key"], "example/renamed#visibility")
+            confirm = (
+                "decide", alert["item_key"], "--action", "confirm-public",
+                "--reason", "intentional release", "--fingerprint", alert["fingerprint"],
+            )
+            run(*confirm, "--dry-run")
+            self.assertEqual(run("brief")["urgent"], [alert])
+            self.assertEqual(run(*sync)["urgent"], [alert])
+            config.write_text('{"restricted_repos": ["renamed"]}', encoding="utf-8")
+            run(*confirm, expected=1)
+            config.write_text('{"muted_repos": ["renamed"]}', encoding="utf-8")
+            run(*confirm)
+            self.assertTrue(run(*sync)["is_quiet"])
+            repo["private"] = True
+            self.assertFalse(run(*sync)["urgent"])
+            repo["private"] = False
+            (new_alert,) = run(*sync)["urgent"]
+            self.assertNotEqual(new_alert["fingerprint"], alert["fingerprint"])
+            run(*confirm, expected=1)
+            self.assertEqual(run("brief")["urgent"], [new_alert])
+
+    def test_restricted_identity_survives_loss_and_rename_before_detail_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.json"
+            cfg.write_text('{"restricted_repos":["example/vault"]}', encoding="utf-8")
+            flags = ["--config", str(cfg), "--home", str(Path(tmp) / "state"), "--json"]
+            repos = [{"id": 9, "full_name": "example/vault", "private": True}]
+
+            def runner(args):
+                self.assertIn("GET", args)  # No GraphQL details, even after rename.
+                if "/events/public" in args[5]:
+                    return 0, '{"count":0,"events":[]}', ""
+                return 0, json.dumps(repos), ""
+
+            def run(*args, expected=0):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=runner), expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            self.assertTrue(run("brief", "--sync")["is_quiet"])
+            repos.clear()
+            missing = run("brief", "--sync", expected=2)
+            self.assertEqual(missing["gaps"], ["example/vault: protected_repo_missing"])
+            self.assertEqual(run("brief", expected=2)["gaps"], missing["gaps"])
+            repos.append({"id": 9, "full_name": "example/renamed", "private": False})
+            with patch("project_hub.local_git.resolve_local_path") as resolve:
+                (alert,) = run("brief", "--sync")["urgent"]
+                resolve.assert_not_called()
+            self.assertEqual(alert["kind"], "visibility_drift")
+            run("decide", alert["item_key"], "--action", "confirm-public", "--reason", "test",
+                "--fingerprint", alert["fingerprint"], expected=1)
+            self.assertEqual(run("brief")["urgent"], [alert])
+
+    def test_public_event_backfill_is_scoped_replay_safe_and_independent_of_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.json"
+            config.write_text('{"restricted_repos":["vault"]}', encoding="utf-8")
+            flags = ["--config", str(config), "--home", str(Path(tmp) / "state"), "--json"]
+            repo = {"id": 42, "full_name": "example/vault", "private": True}
+            event = {"id": "231", "repo_id": 42, "created_at": "2025-05-02T01:00:00Z"}
+            fail = False
+
+            def runner(args):
+                self.assertEqual(args[:5], ["api", "--hostname", "github.com", "--method", "GET"])
+                if args[5].startswith("user/repos?"):
+                    return 0, json.dumps([repo]), ""
+                self.assertTrue(args[5].startswith("users/example/events/public?per_page=100&page="))
+                self.assertIn("PublicEvent", args[args.index("--jq") + 1])
+                if fail:
+                    return 1, "", "untrusted error"
+                if args[5].endswith("page=1"):
+                    return 0, json.dumps({"count": 100, "events": [dict(event, repo_id=99)]}), ""
+                self.assertTrue(args[5].endswith("page=2"))
+                return 0, json.dumps({"count": 2, "events": [event, event]}), ""
+
+            def run(*args, expected=0):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(main([*args, *flags], gh_runner=runner), expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            sync = ("brief", "--sync", "--no-local")
+            (alert,) = run(*sync)["urgent"]
+            self.assertEqual(alert["kind"], "past_exposure")
+            self.assertIn(event["created_at"], alert["evidence"])
+            self.assertEqual(run("brief")["urgent"], [alert])
+            run("mute", "example/vault")
+            self.assertEqual(run(*sync)["urgent"], [alert])
+            run("decide", alert["item_key"], "--action", "ack", "--fingerprint", alert["fingerprint"],
+                "--reason", "reviewed security log")
+            self.assertTrue(run(*sync)["is_quiet"])
+            event.update(id="232", created_at="2025-05-03T01:00:00Z")
+            (fresh,) = run(*sync)["urgent"]
+            self.assertNotEqual(fresh["fingerprint"], alert["fingerprint"])
+            fail = True
+            repo["private"] = False
+            report = run(*sync, expected=2)
+            self.assertEqual(report["gaps"], ["public_events_unavailable"])
+            self.assertEqual([a["kind"] for a in report["urgent"]], ["visibility_drift"])
+            self.assertNotIn("untrusted error", str(report))
+
+            # Only the exact events seen at confirmation have been reviewed.
+            config.write_text('{"muted_repos":["vault"]}', encoding="utf-8")
+            fail = False
+            (drift,) = run(*sync)["urgent"]
+            run("decide", drift["item_key"], "--action", "confirm-public",
+                "--reason", "intentional release", "--fingerprint", drift["fingerprint"])
+            self.assertTrue(run(*sync)["is_quiet"])
+            event.update(id="233", created_at="2025-05-01T01:00:00Z")
+            (late,) = run(*sync)["urgent"]
+            self.assertNotEqual(late["fingerprint"], drift["fingerprint"])
+            self.assertEqual(late["kind"], "visibility_drift")
+            repo["private"] = True
+            self.assertEqual(run(*sync)["urgent"][0]["kind"], "past_exposure")
 
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,7 +407,8 @@ class TestCLI(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             brief_payload = json.loads(out.getvalue())
-            self.assertTrue(brief_payload["quick"][0]["next_actions"])
+            issue = next(item for item in brief_payload["quick"] if item["kind"] == "open_issue")
+            self.assertTrue(issue["next_actions"])
             events = [json.loads(line) for line in err_buf.getvalue().splitlines() if line.strip()]
             self.assertGreaterEqual(len(events), 4)
             self.assertTrue(all("ts" in ev and "event" in ev for ev in events))
