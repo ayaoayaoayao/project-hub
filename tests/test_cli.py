@@ -131,6 +131,84 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(main(["backup", str(backup), "--home", str(home)], gh_runner=_mock_gh, repo_root=fake_repo), 0)
             self.assertTrue(backup.exists())
 
+    def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_repo = root / "repo"
+            fake_repo.mkdir()
+            home = root / "home"
+            cfg_path = root / "config.json"
+
+            # 1. Runtime schema introspection (full + single command + unknown command error).
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["schema"], gh_runner=_mock_gh, repo_root=fake_repo), 0)
+            schema = json.loads(out.getvalue())
+            self.assertTrue(schema["read_only_github"])
+            self.assertIn("brief", schema["commands"])
+            self.assertEqual(set(schema["storage"]["tables"]), {"runs", "repos", "work_items", "local_state", "decisions"})
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["schema", "--command", "snooze"], gh_runner=_mock_gh, repo_root=fake_repo), 0)
+            self.assertTrue(json.loads(out.getvalue())["supports_dry_run"])
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["schema", "--command", "bogus"], gh_runner=_mock_gh, repo_root=fake_repo), 1)
+            self.assertEqual(json.loads(out.getvalue())["error"]["code"], "unknown_command")
+
+            # 2. --dry-run validates with zero filesystem writes.
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    main(["init", "--output", str(cfg_path), "--dry-run", "--json"], gh_runner=_mock_gh, repo_root=fake_repo),
+                    0,
+                )
+            self.assertTrue(json.loads(out.getvalue())["dry_run"])
+            self.assertFalse(cfg_path.exists())
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    main(["mute", "example/app", "--dry-run", "--home", str(home), "--json"], gh_runner=_mock_gh, repo_root=fake_repo),
+                    0,
+                )
+            self.assertTrue(json.loads(out.getvalue())["dry_run"])
+            self.assertFalse(home.exists())
+
+            # 3. Structured JSON errors on bad flags and bad target keys.
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["brief", "--bogus-flag", "--json"], gh_runner=_mock_gh, repo_root=fake_repo), 1)
+            err = json.loads(out.getvalue())
+            self.assertFalse(err["ok"])
+            self.assertEqual(err["error"]["code"], "invalid_arguments")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    main(["mute", "example/app?bad=1", "--home", str(home), "--json"], gh_runner=_mock_gh, repo_root=fake_repo),
+                    1,
+                )
+            self.assertEqual(json.loads(out.getvalue())["error"]["code"], "invalid_target")
+
+            # 4. --verbose emits compact JSONL to stderr without polluting stdout JSON, and brief exposes next_actions.
+            out, err_buf = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err_buf):
+                rc = main(
+                    ["brief", "--sync", "--no-local", "--home", str(home), "--json", "-v"],
+                    gh_runner=_mock_gh,
+                    repo_root=fake_repo,
+                )
+            self.assertEqual(rc, 0)
+            brief_payload = json.loads(out.getvalue())
+            self.assertTrue(brief_payload["quick"][0]["next_actions"])
+            events = [json.loads(line) for line in err_buf.getvalue().splitlines() if line.strip()]
+            self.assertGreaterEqual(len(events), 4)
+            self.assertTrue(all("ts" in ev and "event" in ev for ev in events))
+            self.assertNotIn("example/app", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

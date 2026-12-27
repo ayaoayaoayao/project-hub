@@ -12,12 +12,23 @@ from urllib.parse import quote
 from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact
 
 Runner = Callable[[list[str]], tuple[int, str, str]]
+EventLogger = Callable[[dict[str, Any]], None]
 
 BATCH_SIZE = 20
 MAX_DISCOVERY_PAGES = 10
 FAIL_CONCLUSIONS = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
 PENDING_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
 AUTH_ERROR_HINTS = ("not logged in", "gh auth login", "http 401", "bad credentials", "authentication")
+REMOTE_GAP_CODES = (
+    "gh_not_installed",
+    "gh_not_authenticated",
+    "remote_discovery_failed",
+    "discovery_truncated",
+    "graphql_batch_failed",
+    "remote_detail_unavailable",
+    "prs_truncated",
+    "issues_truncated",
+)
 
 
 def run_gh(args: list[str], timeout: int = 30) -> tuple[int, str, str]:
@@ -322,25 +333,38 @@ def _build_normal_fact(
     )
 
 
-def _fetch_batch(batch: list[dict[str, Any]], runner: Runner) -> tuple[list[RepoFact], list[str]]:
+def _fetch_batch(
+    batch: list[dict[str, Any]],
+    runner: Runner,
+    *,
+    batch_index: int = 1,
+    log: EventLogger | None = None,
+) -> tuple[list[RepoFact], list[str]]:
     query = _build_batch_query(batch)
     _, stdout, _ = runner(["api", "graphql", "-f", f"query={query}"])
     try:
         body = json.loads(stdout)
     except json.JSONDecodeError:
+        if log:
+            log({"event": "remote_graphql", "batch": batch_index, "size": len(batch), "error": "graphql_batch_failed"})
         facts = [_metadata_fact(raw, "normal", sync_gap="remote_detail_unavailable") for raw in batch]
         return facts, ["graphql_batch_failed"]
 
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict):
+        if log:
+            log({"event": "remote_graphql", "batch": batch_index, "size": len(batch), "error": "graphql_batch_failed"})
         facts = [_metadata_fact(raw, "normal", sync_gap="remote_detail_unavailable") for raw in batch]
         return facts, ["graphql_batch_failed"]
 
     forbidden_ci_aliases: set[str] = set()
+    error_types: dict[str, int] = {}
     errors = body.get("errors") if isinstance(body.get("errors"), list) else []
     for err in errors:
         if not isinstance(err, dict):
             continue
+        err_type = str(err.get("type") or "UNKNOWN")
+        error_types[err_type] = error_types.get(err_type, 0) + 1
         path = err.get("path")
         if (
             err.get("type") == "FORBIDDEN"
@@ -350,6 +374,17 @@ def _fetch_batch(batch: list[dict[str, Any]], runner: Runner) -> tuple[list[Repo
             and "statusCheckRollup" in path
         ):
             forbidden_ci_aliases.add(path[0])
+
+    if log:
+        event: dict[str, Any] = {
+            "event": "remote_graphql",
+            "batch": batch_index,
+            "size": len(batch),
+            "ci_fallback": len(forbidden_ci_aliases),
+        }
+        if error_types:
+            event["graphql_errors"] = dict(sorted(error_types.items()))
+        log(event)
 
     facts: list[RepoFact] = []
     for idx, raw in enumerate(batch):
@@ -369,7 +404,12 @@ def _fetch_batch(batch: list[dict[str, Any]], runner: Runner) -> tuple[list[Repo
     return facts, []
 
 
-def collect_remote(config: Config, runner: Runner = run_gh) -> tuple[list[RepoFact], list[str]]:
+def collect_remote(
+    config: Config,
+    runner: Runner = run_gh,
+    *,
+    log: EventLogger | None = None,
+) -> tuple[list[RepoFact], list[str]]:
     """Collect GitHub repository facts using discovery REST + batched GraphQL.
 
     Restricted, muted, and archived repositories are structurally excluded from
@@ -377,10 +417,14 @@ def collect_remote(config: Config, runner: Runner = run_gh) -> tuple[list[RepoFa
     """
     discovered, discovery_gap = _discover_repos(config, runner)
     if discovered is None:
-        return [], [discovery_gap or "remote_discovery_failed"]
+        code = discovery_gap or "remote_discovery_failed"
+        if log:
+            log({"event": "remote_discovery", "ok": False, "code": code})
+        return [], [code]
 
     facts: list[RepoFact] = []
     normal_targets: list[dict[str, Any]] = []
+    counts = {"normal": 0, "restricted": 0, "muted": 0, "archived": 0}
     for raw in discovered:
         full_name = raw.get("full_name")
         if not isinstance(full_name, str) or "/" not in full_name:
@@ -388,19 +432,29 @@ def collect_remote(config: Config, runner: Runner = run_gh) -> tuple[list[RepoFa
         if bool(raw.get("archived", False)):
             if config.include_archived:
                 facts.append(_metadata_fact(raw, "archived"))
+                counts["archived"] += 1
             continue
         if config.matches(config.muted_repos, full_name):
             facts.append(_metadata_fact(raw, "muted"))
+            counts["muted"] += 1
             continue
         if config.matches(config.restricted_repos, full_name):
             facts.append(_metadata_fact(raw, "restricted"))
+            counts["restricted"] += 1
             continue
         normal_targets.append(raw)
+        counts["normal"] += 1
+
+    if log:
+        event = {"event": "remote_discovery", "ok": True, "total": len(discovered), **counts}
+        if discovery_gap:
+            event["gap"] = discovery_gap
+        log(event)
 
     gaps: list[str] = [discovery_gap] if discovery_gap else []
-    for start in range(0, len(normal_targets), BATCH_SIZE):
+    for batch_num, start in enumerate(range(0, len(normal_targets), BATCH_SIZE), start=1):
         batch = normal_targets[start : start + BATCH_SIZE]
-        batch_facts, batch_gaps = _fetch_batch(batch, runner)
+        batch_facts, batch_gaps = _fetch_batch(batch, runner, batch_index=batch_num, log=log)
         facts.extend(batch_facts)
         gaps.extend(batch_gaps)
 

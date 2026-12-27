@@ -5,11 +5,16 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from project_hub.models import Config, LocalFact, format_utc, now_utc
+
+EventLogger = Callable[[dict[str, Any]], None]
+LOCAL_GAP_CODES = ("origin_mismatch", "local_unavailable")
 
 ORIGIN_PATTERN = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/|ssh://git@ssh\.github\.com:443/)"
@@ -251,6 +256,8 @@ def collect_local(
     config: Config,
     now: datetime | None = None,
     max_workers: int = 8,
+    *,
+    log: EventLogger | None = None,
 ) -> list[LocalFact]:
     targets: list[tuple[str, Path]] = []
     for full_name in repo_names:
@@ -258,10 +265,15 @@ def collect_local(
         if path is not None:
             targets.append((full_name, path))
     if not targets:
+        if log:
+            log({"event": "local_scan", "matched": 0, "roots": len(config.local_roots), "gaps": 0})
         return []
     stamp = now or now_utc()
     workers = min(max_workers, len(targets))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(lambda pair: inspect_repo(pair[0], pair[1], stamp), targets))
     results.sort(key=lambda item: item.repo.lower())
+    if log:
+        gaps = sum(1 for item in results if item.sync_gap)
+        log({"event": "local_scan", "matched": len(results), "workers": workers, "gaps": gaps})
     return results

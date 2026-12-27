@@ -20,6 +20,37 @@ from project_hub.models import (
 
 CI_FAILURE_STATES = frozenset({"FAILURE", "ERROR", "TIMED_OUT"})
 DEPENDABOT_AUTHORS = frozenset({"dependabot", "dependabot[bot]", "app/dependabot"})
+TRIAGE_LEVELS = ("urgent", "quick")
+URGENT_KINDS = (
+    "visibility_drift",
+    "ci_failure",
+    "pr_stack",
+    "pr_urgent",
+    "restricted_attention",
+    "local_unpushed_or_dirty",
+)
+QUICK_KINDS = (
+    "pr_ready",
+    "pr_draft_stale",
+    "open_issue",
+    "stale_branch",
+    "inactive_repo",
+    "local_unpushed_or_dirty",
+)
+DECISION_ACTIONS = ("ack", "maintenance", "mute", "snooze")
+TRIAGE_GAP_CODES = ("not_synced_yet",)
+
+
+def triage_contract() -> dict[str, object]:
+    """Runtime introspection contract for Attention Firewall triage rules."""
+    return {
+        "levels": list(TRIAGE_LEVELS),
+        "urgent_kinds": list(URGENT_KINDS),
+        "quick_kinds": list(QUICK_KINDS),
+        "unmuteable_kinds": ["visibility_drift"],
+        "decision_actions": list(DECISION_ACTIONS),
+        "gap_codes": list(TRIAGE_GAP_CODES),
+    }
 
 
 def _age_days(stamp: str | None, now: datetime) -> float | None:
@@ -148,6 +179,7 @@ def _evaluate_repo(
                     "高风险：可能暴露私有代码或配置",
                 ),
                 fingerprint=fp,
+                next_actions=(),
             )
         )
 
@@ -182,6 +214,10 @@ def _evaluate_repo(
                             "中风险：受限仓仅检查元数据计数",
                         ),
                         fingerprint=fp,
+                        next_actions=(
+                            f"project-hub snooze {item_key} --days 7",
+                            f"project-hub mute {repo.full_name} --reason restricted-expected",
+                        ),
                     )
                 )
     else:
@@ -212,6 +248,7 @@ def _evaluate_repo(
                             "高风险：主分支构建或测试未通过",
                         ),
                         fingerprint=fp,
+                        next_actions=(f"project-hub snooze {item_key} --days 7",),
                     )
                 )
 
@@ -256,6 +293,7 @@ def _evaluate_repo(
                             "中风险：PR 堆积导致冲突与注意力分散",
                         ),
                         fingerprint=fp,
+                        next_actions=(f"project-hub snooze {item_key} --days 7",),
                     )
                 )
         else:
@@ -289,6 +327,7 @@ def _evaluate_repo(
                                 evidence=pr.url or repo.full_name,
                                 risk=_t(lang, "Medium risk: blocked from merging", "中风险：阻塞合并"),
                                 fingerprint=fp,
+                                next_actions=(f"project-hub snooze {pr.item_key} --days 7",),
                             )
                         )
                 elif not pr.is_draft and age is not None and age >= pr_stale_days:
@@ -312,6 +351,7 @@ def _evaluate_repo(
                                 evidence=pr.url or repo.full_name,
                                 risk=_t(lang, "Low risk: lingering PR drains attention", "低风险：积压消耗持续注意力"),
                                 fingerprint=fp,
+                                next_actions=(f"project-hub snooze {pr.item_key} --days 7",),
                             )
                         )
                 elif pr.is_draft:
@@ -339,6 +379,10 @@ def _evaluate_repo(
                                 evidence=pr.url or repo.full_name,
                                 risk=_t(lang, "Low risk: unmerged draft", "低风险：草稿未合并"),
                                 fingerprint=fp,
+                                next_actions=(
+                                    f"project-hub snooze {pr.item_key} --days 7",
+                                    f"project-hub mute {pr.item_key} --reason keep-draft",
+                                ),
                             )
                         )
                 else:
@@ -376,6 +420,7 @@ def _evaluate_repo(
                                 evidence=pr.url or repo.full_name,
                                 risk=risk,
                                 fingerprint=fp,
+                                next_actions=(f"project-hub snooze {pr.item_key} --days 7",),
                             )
                         )
 
@@ -403,6 +448,10 @@ def _evaluate_repo(
                         evidence=f"{repo.url}/issues" if repo.url else repo.full_name,
                         risk=_t(lang, "Low risk: grouped open issues", "低风险：未决事项汇总"),
                         fingerprint=fp,
+                        next_actions=(
+                            f"project-hub snooze {item_key} --days 7",
+                            f"project-hub mute {repo.full_name} --reason backlog",
+                        ),
                     )
                 )
         else:
@@ -429,6 +478,7 @@ def _evaluate_repo(
                             evidence=issue.url or repo.full_name,
                             risk=_t(lang, "Low risk: open issue awaiting triage", "低风险：开放 Issue 待分流"),
                             fingerprint=fp,
+                            next_actions=(f"project-hub snooze {issue.item_key} --days 7",),
                         )
                     )
 
@@ -473,6 +523,7 @@ def _evaluate_repo(
                         evidence=f"{repo.url}/branches" if repo.url else repo.full_name,
                         risk=_t(lang, "Low risk: leftover branch hygiene", "低风险：仅残留分支提醒"),
                         fingerprint=fp,
+                        next_actions=(f"project-hub mute {item_key} --reason keep-branch",),
                     )
                 )
 
@@ -501,6 +552,10 @@ def _evaluate_repo(
                             evidence=repo.url or repo.full_name,
                             risk=_t(lang, "Low risk: inactive repository", "低风险：无活跃待办"),
                             fingerprint=fp,
+                            next_actions=(
+                                f"project-hub decide {repo.full_name} --action maintenance --reason stable",
+                                f"project-hub mute {repo.full_name} --reason inactive",
+                            ),
                         )
                     )
 
@@ -573,6 +628,7 @@ def _evaluate_repo(
                         else "低风险：近期本地提交尚未推送",
                     ),
                     fingerprint=fp,
+                    next_actions=(f"project-hub snooze {item_key} --days 7",),
                 )
                 (urgent if is_urgent_local else quick).append(item)
 
@@ -707,7 +763,22 @@ def format_brief_text(brief: Brief, *, lang: str = "en") -> str:
     return "\n".join(lines)
 
 
+def _gap_next_actions(gaps: tuple[str, ...]) -> list[str]:
+    actions: list[str] = []
+    for gap in gaps:
+        if gap == "not_synced_yet":
+            cmd = "project-hub brief --sync --json"
+        elif any(token in gap for token in ("gh_not_", "local_unavailable", "origin_mismatch")):
+            cmd = "project-hub doctor --json"
+        else:
+            cmd = "project-hub brief --sync --json -v"
+        if cmd not in actions:
+            actions.append(cmd)
+    return actions
+
+
 def brief_to_dict(brief: Brief) -> dict[str, object]:
     payload = asdict(brief)
     payload["is_quiet"] = brief.is_quiet
+    payload["next_actions"] = _gap_next_actions(brief.gaps)
     return payload

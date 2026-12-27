@@ -1,0 +1,97 @@
+# Project Hub Data Dictionary
+
+> **Runtime source of truth**: run `project-hub schema` (or `project-hub schema --command <name>`) to inspect the live machine-readable contract directly from code — commands, flags, defaults, mutation markers, config keys, SQLite tables, triage enums, gap codes, error envelope, and exit codes. This document is the human-readable companion.
+
+## 1. Configuration (`config.json`)
+
+Auto-discovered in order: `--config` → `$PROJECT_HUB_CONFIG` → `~/.config/project-hub/config.json` → built-in defaults. Unknown or duplicate keys are rejected at load time.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `home` | `string` | `~/.local/share/project-hub` | Private data dir (`0700`); overridden by `--home` or `$PROJECT_HUB_HOME` |
+| `owner` | `string \| null` | `null` | GitHub username; `null` uses authenticated `user/repos?affiliation=owner` |
+| `lang` | `"en" \| "zh"` | `"en"` | CLI output language; overridden by `--lang` |
+| `include_archived` | `bool` | `false` | Whether to record archived repositories |
+| `local_roots` | `string[]` | `[]` | Parent directories auto-matched against `<root>/<repo-name>/.git` |
+| `restricted_repos` | `string[]` | `[]` | Metadata-only repos structurally excluded from GraphQL detail queries; automatically added to `expected_private` |
+| `expected_private` | `string[]` | `[]` | Repos that raise an **unmuteable** `visibility_drift` alert if public |
+| `muted_repos` | `string[]` | `[]` | Repos excluded from GraphQL detail queries and silenced (except `visibility_drift`) |
+| `repo_overrides` | `object` | `{}` | Map `<repo>` → `{ "local_path"?: string, "pr_stale_days"?: int >= 0 }` |
+| `thresholds.pr_stale_days` | `int >= 0` | `3` | Days before a non-draft PR becomes `urgent` (drafts: `2x` → `quick`) |
+| `thresholds.issue_stale_days` | `int >= 0` | `14` | Days before an open issue is labeled idle |
+| `thresholds.branch_stale_days` | `int >= 0` | `7` | Days before a non-PR extra branch surfaces as `stale_branch` |
+| `thresholds.local_unpushed_days` | `int >= 0` | `1` | Days before unpushed-only local commits escalate from `quick` to `urgent` |
+| `thresholds.repo_inactive_days` | `int >= 0` | `45` | Days without pushes before suggesting `maintenance` / archival |
+| `thresholds.pr_stack_limit` | `int >= 1` | `3` | Open PR count that collapses a repo's PRs into one `pr_stack` urgent call |
+
+Repository name matchers accept either full `owner/name` (exact owner match) or bare `name` (case-insensitive).
+
+## 2. SQLite Database (`<home>/project-hub.db`, `0600`, WAL)
+
+Header guards: `PRAGMA application_id = 0x50485632` (`PHV2`), `PRAGMA user_version = 1`. Incompatible databases fail closed.
+
+### `runs`
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `INTEGER PK` | Monotonic run ID |
+| `started_at` | `TEXT` | UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) |
+| `source` | `TEXT` | `remote` or `local` |
+| `repo_count` | `INTEGER` | Repositories processed |
+| `gap_count` | `INTEGER` | Count of repos with non-null `sync_gap` |
+| `duration_ms` | `INTEGER` | Collection wall time in milliseconds |
+
+### `repos`
+| Column | Type | Notes |
+|---|---|---|
+| `full_name` | `TEXT PK` | `owner/name` |
+| `repo_id` | `INTEGER` | GitHub numeric repository ID |
+| `is_private`, `is_archived`, `is_fork` | `INTEGER` | `0` or `1` |
+| `mode` | `TEXT` | `normal` \| `restricted` \| `muted` \| `archived` |
+| `default_branch`, `head_sha`, `ci_state` | `TEXT \| NULL` | `ci_state`: `SUCCESS` / `FAILURE` / `ERROR` / `TIMED_OUT` / `PENDING` / `NULL` |
+| `pushed_at`, `updated_at`, `last_synced_at` | `TEXT` | UTC ISO-8601 timestamps |
+| `open_issues_count` | `INTEGER` | Open issue count (metadata-only count for `restricted` repos) |
+| `extra_branches_json` | `TEXT` | JSON array of `{"name", "committed_at"}` excluding default branch |
+| `latest_release`, `url`, `sync_gap` | `TEXT \| NULL` | Release tag, HTML URL, or per-repo gap code |
+
+### `work_items`
+| Column | Type | Notes |
+|---|---|---|
+| `item_key` | `TEXT PK` | `<repo>#pr:<n>`, `<repo>#issue:<n>`, or `<repo>#ci:<branch>:<sha7>` |
+| `repo`, `kind`, `state` | `TEXT` | `kind`: `pr` \| `issue` \| `ci_failure`; `state`: `open` \| `closed` |
+| `number`, `is_draft` | `INTEGER \| NULL` | PR/issue number; `0`/`1` draft flag |
+| `title`, `url`, `author`, `mergeable`, `ci_state`, `head_ref` | `TEXT \| NULL` | Item attributes (`head_ref` excludes active PR branches from `stale_branch`) |
+| `first_seen_at`, `updated_at`, `last_seen_at`, `closed_at` | `TEXT \| NULL` | Lifecycle timestamps; items only close on clean sync (`sync_gap IS NULL`) |
+
+### `local_state`
+| Column | Type | Notes |
+|---|---|---|
+| `repo` | `TEXT PK` | `owner/name` |
+| `local_path`, `branch`, `head_sha`, `tracking` | `TEXT \| NULL` | `tracking`: `tracked` \| `untracked` \| `detached` |
+| `dirty_count`, `untracked_count`, `ahead`, `behind` | `INTEGER \| NULL` | Working tree & tracking counts |
+| `submodule_dirty`, `submodule_drift` | `INTEGER` | Non-recursive Git submodule dirty / pointer-drift counts |
+| `last_commit_at`, `observed_at`, `sync_gap` | `TEXT \| NULL` | Latest commit timestamp, scan time, or `origin_mismatch` / `local_unavailable` |
+
+### `decisions` & Append-Only Ledger (`<home>/decisions.tsv`, `0600`)
+SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerprint`, `created_at`.
+
+`decisions.tsv` columns (tab-separated, append-only; `\t`/`\r`/`\n` stripped and leading `=+-@` prefixed with `'`):
+`ts` · `target` · `action` · `reason` · `snooze_until` · `evidence`.
+
+## 3. Agent-Native Contracts, Telemetry & Exit Codes
+
+- **Runtime schema (`project-hub schema [--command NAME]`)**: zero-I/O JSON contract derived directly from the live `argparse` tree and module contract helpers (`config_contract`, `storage_contract`, `triage_contract`).
+- **Decision `action`**: `snooze` (active until `snooze_until` unless fingerprint changes), `mute` (suppresses non-security alerts), `ack` (suppresses while `fingerprint` matches), `maintenance` (suppresses `inactive_repo` and `stale_branch` only).
+- **Attention `level` & `kind`**:
+  - `urgent`: `visibility_drift` (unmuteable, `next_actions: []`), `ci_failure`, `pr_stack`, `pr_urgent`, `restricted_attention`, `local_unpushed_or_dirty` (dirty/submodule or unpushed ≥ `local_unpushed_days`).
+  - `quick`: `pr_ready`, `pr_draft_stale`, `open_issue`, `stale_branch`, `inactive_repo`, `local_unpushed_or_dirty` (fresh unpushed-only commit).
+- **Safe local mutations (`--dry-run` & target hardening)**: all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`) accept `--dry-run` to validate inputs and paths with zero disk or SQLite writes. Target keys reject control characters, whitespace, `..`, and query/shell metacharacters (`?`, `%`, `&`, `;`, `\`).
+- **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `origin_mismatch`, `local_unavailable`.
+- **CLI `--json` shapes**:
+  - `brief --json`: `{generated_at, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
+  - `sync --json`: `{synced_at, repos, locals, gaps[]}`
+  - `stats --json`: `{window_days, since, runs_count, active_repos[], open_items_count, closed_items_count, recurring_ci_failures[], longest_open_items[], inactive_repos[], unpushed_locals[]}`
+  - `decisions --json`: array of `{target_key, action, reason, snooze_until, fingerprint, created_at}`
+  - `doctor --json`: `{version, ok, checks: {python, gh, git, config, store}}`
+  - **Structured JSON error envelope** (exit `1` whenever `--json` is passed): `{"ok": false, "error": {"code": "...", "message": "...", "retryable": false, "next_command": "..."}}`
+- **Telemetry (`-v` / `--verbose`)**: emits compact JSONL event records (`{"ts": "...", "event": "...", ...}`) to `stderr` only — zero disk log files, zero tokens/raw stderr/private repo details, and zero pollution of `stdout` JSON.
+- **Exit codes**: `0` clean, `1` CLI/config/target/storage error (or unhealthy `doctor`), `2` completed with coverage gaps.

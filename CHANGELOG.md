@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.1
+
+- **Runtime Schema Introspection (`project-hub schema`)**: Added zero-I/O `project-hub schema [--command NAME]` emitting live CLI flags, mutation markers, config keys, SQLite table schemas, triage enums, gap codes, and exit codes directly from code, paired with [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md).
+- **Structured JSONL Telemetry on `stderr` (`-v` / `--verbose`)**: Emits compact sanitized JSONL diagnostic events (`ts`, `event`, counts, timings, error codes) to `stderr` only — zero disk log files, zero tokens or private repo details, and clean `stdout` JSON.
+- **Structured Recoverable JSON Errors**: When `--json` is set, CLI argument, config, target, and I/O failures emit `{"ok": false, "error": {"code", "message", "retryable", "next_command"}}` with exit code `1`.
+- **Agent Safety & Actionability**: Hardened CLI target keys (`validate_target_key`) against control characters, whitespace, `..`, and metacharacters; added zero-write `--dry-run` support to all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`); added `next_actions` command templates on attention items (empty for unmuteable `visibility_drift`) and gap hints in `brief --json`.
+- **Guardrail Hygiene**: Pruned [AGENTS.md](AGENTS.md) to concise unencodable security and policy guardrails already complemented by CI checks and `project-hub schema`.
+
 ## 2.0.0
 
 - **Packaging & CLI**: Renamed package to `project_hub`, added PEP 621 `pyproject.toml` with the `project-hub` console script (zero runtime dependencies, Python 3.10+ stdlib only), and allowed global flags (`--config`, `--home`, `--json`, `--lang`) before or after any subcommand.
