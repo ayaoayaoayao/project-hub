@@ -1,1 +1,1 @@
-jsonschema>=4.18,<5
+# Zero third-party runtime dependencies (Python 3.10+ standard library only).

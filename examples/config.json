@@ -1,0 +1,35 @@
+{
+  "home": "~/.local/share/project-hub",
+  "owner": null,
+  "include_archived": false,
+  "local_roots": [
+    "~/Developer"
+  ],
+  "restricted_repos": [
+    "example/private-vault",
+    "example/personal-rules"
+  ],
+  "expected_private": [
+    "example/private-vault",
+    "example/personal-rules",
+    "example/core-app"
+  ],
+  "muted_repos": [
+    "example/old-sandbox"
+  ],
+  "repo_overrides": {
+    "example/core-app": {
+      "local_path": "~/Developer/core-app",
+      "role": "primary",
+      "pr_stale_days": 2
+    }
+  },
+  "thresholds": {
+    "pr_stale_days": 3,
+    "issue_stale_days": 14,
+    "branch_stale_days": 7,
+    "local_unpushed_days": 1,
+    "repo_inactive_days": 45,
+    "pr_stack_limit": 3
+  }
+}
