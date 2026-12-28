@@ -26,7 +26,9 @@ Auto-discovered in order: `--config` → `$PROJECT_HUB_CONFIG` → `~/.config/pr
 
 Repository name matchers accept either full `owner/name` (exact owner match) or bare `name` (case-insensitive).
 
-A live `brief --sync` evaluates only observations collected in that pass. A plain `brief` reads cached observations, which can have different ages. JSON identifies the `source` (`live` or `cache`) and `local_checkouts` (local records including failed probes). `--no-local` excludes local evidence from either report. An explicit missing `local_path` raises `local_unavailable`. Unmatched optional roots do not.
+A live `brief --sync` evaluates only observations collected in that pass. A plain `brief` reads cached observations, which can have different ages. JSON identifies the `source` (`live` or `cache`) and `local_checkouts` (local records including failed probes). `--no-local` excludes local evidence from either report. An explicit missing `local_path` raises `local_unavailable`. A never-matched or previously clean optional checkout can be absent without a gap.
+
+For an auto-discovered checkout with local changes, unpublished commits, submodule changes or an incomplete local scan (`local_unavailable` or `ahead_unavailable`), the next scan prefers the same path while its root remains configured. A missing checkout reports `local_unavailable` and exit 2, even when a second clone exists. Only the path carries forward. Cached counts never appear as fresh evidence. Restore access, set an explicit replacement path or remove the old root and sync. Changing the GitHub repository ID invalidates the old local snapshot. Local checks cover the current checkout and HEAD only.
 
 Restricted repositories skip local scanning. Both `brief` and `stats` exclude their cached work items and local details using the active restrictions and stored mode. This filters output without erasing historical data or changing private backups. A repository leaving discovery no longer counts as a set of closed issues. Partial GraphQL results preserve open items and report gaps, including `branches_truncated` for incomplete branch lists.
 

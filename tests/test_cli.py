@@ -178,6 +178,47 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(stats["longest_open_items"], [])
                 self.assertEqual(stats["unpushed_locals"], [])
 
+    def test_unavailable_pending_checkout_is_a_gap_until_rechecked_or_removed_from_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            primary, spare = root / "first", root / "second"
+            cfg = root / "config.json"
+            cfg.write_text(json.dumps({"local_roots": [str(primary), str(spare)]}), encoding="utf-8")
+            flags = ["--config", str(cfg), "--home", str(root / "state"), "--json"]
+
+            def brief(*args: str, expected: int = 0) -> dict:
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = main(["brief", *args, *flags], gh_runner=_mock_gh)
+                self.assertEqual(rc, expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+            self.assertEqual(brief("--sync")["local_checkouts"], 0)
+            path = primary / "app"
+            (path / ".git").mkdir(parents=True)
+            dirty = LocalFact(repo="example/app", local_path=str(path), untracked_count=1)
+            with patch("project_hub.local_git.inspect_repo", return_value=dirty):
+                self.assertEqual(brief("--sync")["urgent"][0]["kind"], "local_unpushed_or_dirty")
+
+            # A second clone cannot prove that work in the first one was saved.
+            primary.rename(root / "offline")
+            (spare / "app" / ".git").mkdir(parents=True)
+            with patch("project_hub.local_git.inspect_repo") as inspect:
+                for args in [("--sync",), (), ("--sync",)]:
+                    report = brief(*args, expected=2)
+                    self.assertEqual(report["gaps"], ["example/app (local): local_unavailable"])
+                    self.assertEqual(report["urgent"], [])
+                self.assertEqual(brief("--sync", "--no-local")["local_checkouts"], 0)
+                inspect.assert_not_called()
+
+            cfg.write_text(json.dumps({"local_roots": [str(spare)]}), encoding="utf-8")
+            clean = LocalFact(repo="example/app", local_path=str(spare / "app"))
+            with patch("project_hub.local_git.inspect_repo", return_value=clean) as inspect:
+                self.assertFalse(brief("--sync")["gaps"])
+                self.assertEqual(inspect.call_args.args[1], spare / "app")
+            spare.rename(root / "removed")
+            self.assertEqual(brief("--sync")["local_checkouts"], 0)
+
     def test_private_watch_follows_identity_and_confirmation_is_one_time(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config.json"

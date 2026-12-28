@@ -83,17 +83,20 @@ def _run_git(cwd: Path, args: list[str], timeout: int = 10) -> tuple[int, str]:
         return 1, ""
 
 
-def resolve_local_path(full_name: str, config: Config) -> Path | None:
+def resolve_local_path(full_name: str, config: Config, pending_path: str | None = None) -> Path | None:
+    """Select a configured checkout. A required path can be temporarily unavailable."""
     override = config.override_for(full_name)
     if override and override.local_path:
-        candidate = Path(override.local_path).expanduser()
-        return candidate if (candidate / ".git").exists() else None
+        return Path(override.local_path).expanduser()
     short_name = full_name.rsplit("/", 1)[-1]
-    for root in config.local_roots:
-        candidate = root / short_name
-        if (candidate / ".git").exists():
-            return candidate
-    return None
+    candidates = [root / short_name for root in config.local_roots]
+    # Rebuild from current scope. Never probe an arbitrary path from the cache
+    # or silently replace a pending checkout with a different clean clone.
+    if pending_path:
+        for candidate in candidates:
+            if str(candidate.absolute()) == pending_path:
+                return candidate
+    return next((path for path in candidates if (path / ".git").exists()), None)
 
 
 def _origin_matches(local_path: Path, full_name: str) -> bool:
@@ -200,20 +203,21 @@ def _check_submodules(local_path: Path) -> tuple[int, int]:
 
 def inspect_repo(full_name: str, local_path: Path, observed_at: datetime | None = None) -> LocalFact:
     stamp = format_utc(observed_at or now_utc())
+    local_path = local_path.absolute()
     try:
         resolved = local_path.resolve(strict=True)
     except OSError:
         return LocalFact(repo=full_name, local_path=str(local_path), observed_at=stamp, sync_gap="local_unavailable")
 
     if not _origin_matches(resolved, full_name):
-        return LocalFact(repo=full_name, local_path=str(resolved), observed_at=stamp, sync_gap="origin_mismatch")
+        return LocalFact(repo=full_name, local_path=str(local_path), observed_at=stamp, sync_gap="origin_mismatch")
 
     rc, status_out = _run_git(
         resolved,
         ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"],
     )
     if rc != 0:
-        return LocalFact(repo=full_name, local_path=str(resolved), observed_at=stamp, sync_gap="local_unavailable")
+        return LocalFact(repo=full_name, local_path=str(local_path), observed_at=stamp, sync_gap="local_unavailable")
 
     (
         branch,
@@ -245,7 +249,7 @@ def inspect_repo(full_name: str, local_path: Path, observed_at: datetime | None 
 
     return LocalFact(
         repo=full_name,
-        local_path=str(resolved),
+        local_path=str(local_path),
         branch=branch,
         head_sha=head_sha,
         sync_gap=gap,
@@ -268,21 +272,27 @@ def collect_local(
     max_workers: int = 8,
     *,
     log: EventLogger | None = None,
+    pending_paths: dict[str, str] | None = None,
 ) -> list[LocalFact]:
     targets: list[tuple[str, Path]] = []
     missing: list[LocalFact] = []
     stamp = now or now_utc()
+    pending_paths = pending_paths or {}
     for full_name in repo_names:
         if config.matches(config.restricted_repos, full_name):
             continue
-        path = resolve_local_path(full_name, config)
-        if path is not None:
-            targets.append((full_name, path))
-        elif (override := config.override_for(full_name)) and override.local_path:
+        path = resolve_local_path(full_name, config, pending_paths.get(full_name))
+        if path is None:
+            continue
+        try:
+            (path / ".git").stat()
+        except OSError:
             missing.append(LocalFact(
-                repo=full_name, local_path=override.local_path,
+                repo=full_name, local_path=str(path.absolute()),
                 observed_at=format_utc(stamp), sync_gap="local_unavailable",
             ))
+        else:
+            targets.append((full_name, path))
     if not targets:
         if log:
             log({"event": "local_scan", "matched": 0, "roots": len(config.local_roots), "gaps": len(missing)})

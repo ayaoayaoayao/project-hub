@@ -26,6 +26,8 @@ DB_APPLICATION_ID = 0x50485632  # "PHV2"
 DB_USER_VERSION = 2
 TSV_HEADER = "ts\ttarget\taction\treason\tsnooze_until\tevidence\n"
 CI_FAILURE_STATES = frozenset({"FAILURE", "ERROR", "TIMED_OUT"})
+_LOCAL_WORK = """dirty_count > 0 OR untracked_count > 0 OR COALESCE(ahead, 0) > 0
+                 OR submodule_dirty > 0 OR submodule_drift > 0"""
 DB_SCHEMA_TABLES: dict[str, tuple[str, ...]] = {
     "runs": ("id", "started_at", "source", "repo_count", "gap_count", "duration_ms", "gaps_json"),
     "repos": (
@@ -370,6 +372,13 @@ class Store:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             self._save_visibility(conn, repos, synced_at, publications or {})
+            # Local snapshots are keyed by name. Do not transfer one to a new
+            # GitHub repository reusing that name, even on a remote-only sync.
+            conn.executemany(
+                """DELETE FROM local_state WHERE repo IN (
+                       SELECT full_name FROM repos WHERE full_name=? AND repo_id<>?)""",
+                ((r.full_name, r.repo_id) for r in repos),
+            )
             for repo in repos:
                 branches_payload = json.dumps(
                     [{"name": b.name, "committed_at": b.committed_at} for b in repo.extra_branches],
@@ -535,6 +544,15 @@ class Store:
                 (synced_at, len(repos), gap_count + len(gaps or []), duration_ms, json.dumps(gaps or [])),
             )
             return int(cursor.lastrowid)
+
+    def pending_local_paths(self) -> dict[str, str]:
+        """Remember where a scan is owed, never use cached counts as live evidence."""
+        with closing(self._snapshot()) as conn:
+            rows = conn.execute(
+                f"""SELECT repo, local_path FROM visible_locals
+                    WHERE {_LOCAL_WORK} OR sync_gap IN ('local_unavailable', 'ahead_unavailable')"""
+            )
+            return {row["repo"]: row["local_path"] for row in rows}
 
     def save_local(
         self, locals_list: list[LocalFact], synced_at: str, duration_ms: int, *, scanned: list[str] | None = None
@@ -880,11 +898,10 @@ class Store:
                     "submodule_drift": int(row["submodule_drift"]),
                 }
                 for row in conn.execute(
-                    """
+                    f"""
                     SELECT repo, dirty_count, untracked_count, ahead, submodule_dirty, submodule_drift
                     FROM visible_locals
-                    WHERE dirty_count > 0 OR untracked_count > 0 OR COALESCE(ahead, 0) > 0
-                          OR submodule_dirty > 0 OR submodule_drift > 0
+                    WHERE {_LOCAL_WORK}
                     ORDER BY repo ASC
                     """
                 )
