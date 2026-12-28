@@ -323,7 +323,10 @@ def _run_sync(
     if include_local and repos:
         t1 = time.monotonic()
         targets = [r.full_name for r in repos if r.mode == "normal"]
-        locals_list = collect_local(targets, config, now=now, log=log)
+        locals_list = collect_local(
+            targets, config, now=now, log=log,
+            pending_paths=store.pending_local_paths() if targets and config.local_roots else {},
+        )
         local_ms = int((time.monotonic() - t1) * 1000)
         store.save_local(locals_list, stamp, local_ms, scanned=targets)
         if log:
