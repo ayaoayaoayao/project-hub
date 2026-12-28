@@ -1,12 +1,12 @@
-# Project Hub
+# Project Brief · 项目决策简报
 
 **A quiet-by-default, read-only Attention Firewall for your personal GitHub and local Git repositories.**
 
 English | [简体中文](README.zh-CN.md)
 
-When you maintain a dozen repositories across personal machines and AI coding agents, the real bottleneck is not building — it is **protecting your attention**. Project Hub replaces noisy multi-repo dashboards with a single deterministic brief that stays silent when everything is calm and surfaces only what genuinely needs a decision.
+When you maintain a dozen repositories across personal machines and AI coding agents, the real bottleneck is not building — it is **protecting your attention**. Project Brief replaces noisy multi-repo dashboards with a single deterministic brief that stays silent when everything is calm and surfaces only what genuinely needs a decision.
 
-## Why Project Hub?
+## Why Project Brief?
 
 - **Zero runtime dependencies**: Python 3.10+ standard library + authenticated [`gh`](https://cli.github.com/) CLI.
 - **Read-only GitHub sync** uses REST discovery, batched GraphQL (20 repos per batch) and up to three pages of public user events. A targeted Actions REST fallback runs only when `statusCheckRollup` returns `FORBIDDEN`.
@@ -81,7 +81,7 @@ Each sync remembers private repositories by GitHub ID in the local database. If 
 
 On the first sync, review each existing public repository once. After that, each new public ID also gets a `public_review` in the quick list unless an urgent alert already applies. This asks whether publication was intentional without assuming a prior private state. Neither alert can be muted. Confirmed IDs stay quiet about visibility across renames, and a different ID reusing a name needs its own review.
 
-Keep `owner` unset for authenticated discovery and reuse the same Project Hub home. The credential must cover new repositories. Repositories excluded from discovery (including archived ones by default) and visibility changes between scans can go undetected.
+Keep `owner` unset for authenticated discovery and reuse the same Project Brief home. The credential must cover new repositories. Repositories excluded from discovery (including archived ones by default) and visibility changes between scans can go undetected.
 
 If a publication was intentional, verify it on GitHub, run `project-hub brief --sync --json` and use that alert's exact target and fingerprint:
 
@@ -162,7 +162,7 @@ Point Antigravity, Claude Code or Codex at the committed Skill for the task. All
 
 `recall` and `correct` run as agent workflows. They use the existing cache without syncing and check the configured restrictions before reading project history.
 
-For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choose whether a separate development session may produce a local diff or open a PR. Check the original symptom again after the change. Project Hub never grants write access or starts that session.
+For a proposed fix, follow the [change handoff](skills/change-handoff.md). Choose whether a separate development session may produce a local diff or open a PR. Check the original symptom again after the change. Project Brief never grants write access or starts that session.
 
 For one Mac or Linux schedule, the [optional check-in script](skills/project-hub-brief/SKILL.md#optional-scheduled-check-in) reports changes and rechecks a prior alert on demand. It requires live-source reporting. Configure the timer and any notifications separately.
 
@@ -178,7 +178,7 @@ The [timer](skills/project-hub-brief/mac_timer.py) runs at load and hourly durin
 
 ## Security & Privacy
 
-Project Hub never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.
+Project Brief never modifies remote repositories. See [SECURITY.md](SECURITY.md) and [docs/decisions/](docs/decisions/) for the read-only boundary, local Git hardening, TSV formula-injection sanitization, and private-data isolation rules.
 
 ## Contributing & License
 
