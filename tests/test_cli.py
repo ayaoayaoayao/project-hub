@@ -405,6 +405,22 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(spec["StartInterval"], 3600)
         self.assertEqual(spec["ProgramArguments"][-2:], [str(script), "run"])
 
+    def test_mac_timer_reports_urgent_work_and_gaps_in_one_private_notification(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "skills/project-hub-brief/mac_timer.py"
+        timer = runpy.run_path(str(script))
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 2
+            run.return_value.stdout = json.dumps({
+                "notify": True, "gaps": ["public_events_truncated"],
+                "items": [{"level": "urgent", "item_key": "example/app#visibility"}],
+            })
+            self.assertEqual(timer["run_once"](), 2)
+            self.assertEqual(run.call_count, 2)  # one check-in, one notification
+            message = run.call_args.args[0][-1]
+            self.assertIn("紧急", message)
+            self.assertIn("覆盖不完整", message)
+            self.assertNotIn("example/app", message)
+
     def test_agent_native_schema_jsonl_telemetry_dry_run_and_structured_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
