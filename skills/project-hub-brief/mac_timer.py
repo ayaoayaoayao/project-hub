@@ -57,13 +57,16 @@ def run_once() -> int:
         report = json.loads(result.stdout)
         if result.returncode not in (0, 2) or not isinstance(report, dict) or type(report.get("notify")) is not bool:
             raise ValueError("invalid check-in")
-    except (ValueError, OSError, subprocess.SubprocessError):
+        urgent = any(item["level"] == "urgent" for item in report["items"])
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         notify("巡检失败，请运行 Project Hub doctor 检查环境。")
         return 1
     if report["notify"]:
-        if report.get("gaps"):
+        if urgent and report.get("gaps"):
+            notify("有紧急事项，巡检覆盖不完整，请查看简报。")
+        elif report.get("gaps"):
             notify("巡检覆盖不完整，请查看简报。")
-        elif any(item["level"] == "urgent" for item in report["items"]):
+        elif urgent:
             notify("有紧急事项，请查看简报。")
         else:
             notify("项目状态有变化，请查看简报。")
