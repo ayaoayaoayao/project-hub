@@ -22,6 +22,7 @@ ALLOWED_CONFIG_KEYS = frozenset({
     "restricted_repos",
     "expected_private",
     "muted_repos",
+    "muted_until",
     "repo_overrides",
     "thresholds",
 })
@@ -106,6 +107,17 @@ def _parse_non_neg_int(value: Any, field_name: str, *, minimum: int = 0) -> int:
     return value
 
 
+def _parse_muted_until(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("muted_until must be a JSON object")
+    parsed: dict[str, str] = {}
+    for repo_key, stamp in value.items():
+        if not isinstance(repo_key, str) or not repo_key.strip():
+            raise ValueError("muted_until keys must be non-empty repo strings")
+        parsed[_norm_name(repo_key)] = format_utc(parse_utc(stamp))
+    return parsed
+
+
 @dataclass(frozen=True)
 class Thresholds:
     pr_stale_days: int = 3
@@ -152,6 +164,7 @@ class Config:
     restricted_repos: frozenset[str] = frozenset()
     expected_private: frozenset[str] = frozenset()
     muted_repos: frozenset[str] = frozenset()
+    muted_until: dict[str, str] = field(default_factory=dict)
     repo_overrides: dict[str, RepoOverride] = field(default_factory=dict)
     thresholds: Thresholds = field(default_factory=Thresholds)
 
@@ -161,10 +174,12 @@ class Config:
         normalized_restricted = frozenset(_norm_name(name) for name in self.restricted_repos)
         normalized_expected = frozenset(_norm_name(name) for name in self.expected_private) | normalized_restricted
         normalized_muted = frozenset(_norm_name(name) for name in self.muted_repos)
+        normalized_muted_until = {_norm_name(k): format_utc(parse_utc(v)) for k, v in self.muted_until.items()}
         normalized_overrides = {_norm_name(k): v for k, v in self.repo_overrides.items()}
         object.__setattr__(self, "restricted_repos", normalized_restricted)
         object.__setattr__(self, "expected_private", normalized_expected)
         object.__setattr__(self, "muted_repos", normalized_muted)
+        object.__setattr__(self, "muted_until", normalized_muted_until)
         object.__setattr__(self, "repo_overrides", normalized_overrides)
 
     @staticmethod
@@ -180,11 +195,26 @@ class Config:
         short_norm = full_norm.rsplit("/", 1)[-1]
         return self.repo_overrides.get(short_norm)
 
+    def muted_until_for(self, full_name: str) -> str | None:
+        full_norm = _norm_name(full_name)
+        if full_norm in self.muted_until:
+            return self.muted_until[full_norm]
+        short_norm = full_norm.rsplit("/", 1)[-1]
+        return self.muted_until.get(short_norm)
+
+    def is_temporarily_muted(self, full_name: str, now: datetime) -> bool:
+        stamp = self.muted_until_for(full_name)
+        if stamp is None:
+            return False
+        return now < parse_utc(stamp)
+
 
 @dataclass(frozen=True)
 class BranchFact:
     name: str
     committed_at: str | None = None
+    merged_pr_number: int | None = None
+    merged_pr_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +315,8 @@ class Brief:
     silent_repos: tuple[str, ...]
     restricted_quiet_count: int
     gaps: tuple[str, ...]
+    deferred_quick_count: int = 0
+    deferred_urgent_count: int = 0
 
     @property
     def is_quiet(self) -> bool:
@@ -356,6 +388,7 @@ def load_config(
     restricted = _parse_str_list(raw.get("restricted_repos", []), "restricted_repos")
     expected_private = _parse_str_list(raw.get("expected_private", []), "expected_private")
     muted = _parse_str_list(raw.get("muted_repos", []), "muted_repos")
+    muted_until = _parse_muted_until(raw.get("muted_until", {}))
 
     overrides_raw = raw.get("repo_overrides", {})
     if not isinstance(overrides_raw, dict):
@@ -402,6 +435,7 @@ def load_config(
         restricted_repos=restricted,
         expected_private=expected_private,
         muted_repos=muted,
+        muted_until=muted_until,
         repo_overrides=repo_overrides,
         thresholds=thresholds,
     )

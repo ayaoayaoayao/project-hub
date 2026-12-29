@@ -95,7 +95,7 @@ project-hub init [--output PATH] [--dry-run]             # 生成仓库外初始
 project-hub doctor                                       # 检查 Python / gh / git / 配置 / 数据库
 project-hub schema [--command NAME]                      # 运行时自省：输出完整 CLI/配置/表结构契约 JSON
 project-hub sync [--no-local]                            # 同步远端与本地状态到 SQLite
-project-hub brief [--sync] [--no-local]                  # 输出默认静音的注意力简报（JSON 含 next_actions）
+project-hub brief [--sync] [--no-local] [--level all|urgent|quick] # 输出默认静音的注意力简报（JSON 含 next_actions）
 project-hub snooze <target> --days 7 [--dry-run]         # 暂缓提醒（到期或状态变化自动唤醒）
 project-hub mute <target> [--dry-run]                    # 静音非安全类提醒
 project-hub unmute <target> [--dry-run]                  # 取消静音或暂缓

@@ -6,10 +6,11 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
-from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact, format_utc, parse_utc
+from project_hub.models import BranchFact, Config, RepoFact, WorkItemFact, format_utc, now_utc, parse_utc
 
 Runner = Callable[[list[str]], tuple[int, str, str]]
 EventLogger = Callable[[dict[str, Any]], None]
@@ -191,6 +192,7 @@ def _build_batch_query(batch: list[dict[str, Any]]) -> str:
             "    nameWithOwner\n"
             "    isArchived\n"
             "    isFork\n"
+            "    parent { nameWithOwner }\n"
             "    pushedAt\n"
             "    updatedAt\n"
             "    url\n"
@@ -200,7 +202,17 @@ def _build_batch_query(batch: list[dict[str, Any]]) -> str:
             "    }\n"
             '    refs(refPrefix: "refs/heads/", first: 30) {\n'
             "      totalCount\n"
-            "      nodes { name target { ... on Commit { committedDate } } }\n"
+            "      nodes {\n"
+            "        name\n"
+            "        target {\n"
+            "          ... on Commit {\n"
+            "            committedDate\n"
+            "            associatedPullRequests(first: 5) {\n"
+            "              nodes { number merged url repository { nameWithOwner } }\n"
+            "            }\n"
+            "          }\n"
+            "        }\n"
+            "      }\n"
             "    }\n"
             "    pullRequests(states: OPEN, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {\n"
             "      totalCount\n"
@@ -322,6 +334,30 @@ def _parse_issue_item(full_name: str, issue: dict[str, Any]) -> WorkItemFact:
     )
 
 
+def _extract_merged_pr(ref_target: dict[str, Any] | None, trusted_repos: frozenset[str]) -> tuple[int | None, str | None]:
+    if not isinstance(ref_target, dict):
+        return None, None
+    assoc = ref_target.get("associatedPullRequests")
+    nodes = assoc.get("nodes") if isinstance(assoc, dict) else None
+    if not isinstance(nodes, list):
+        return None, None
+    for pr in nodes:
+        if not isinstance(pr, dict) or pr.get("merged") is not True:
+            continue
+        number = pr.get("number")
+        url = pr.get("url")
+        repo_node = pr.get("repository")
+        repo_name = repo_node.get("nameWithOwner") if isinstance(repo_node, dict) else None
+        if (
+            type(number) is int
+            and isinstance(url, str)
+            and isinstance(repo_name, str)
+            and repo_name.lower() in trusted_repos
+        ):
+            return number, url
+    return None, None
+
+
 def _build_normal_fact(
     raw: dict[str, Any],
     node: dict[str, Any],
@@ -331,6 +367,14 @@ def _build_normal_fact(
     runner: Runner,
 ) -> RepoFact:
     full_name = str(node.get("nameWithOwner") or raw.get("full_name") or "")
+    is_fork = bool(node.get("isFork", raw.get("fork", False)))
+    trusted = {full_name.lower()}
+    parent_node = node.get("parent") if is_fork and isinstance(node.get("parent"), dict) else None
+    parent_name = parent_node.get("nameWithOwner") if parent_node else None
+    if isinstance(parent_name, str) and parent_name.strip():
+        trusted.add(parent_name.lower())
+    trusted_repos = frozenset(trusted)
+
     default_ref = node.get("defaultBranchRef") if isinstance(node.get("defaultBranchRef"), dict) else None
     default_branch = default_ref.get("name") if default_ref else raw.get("default_branch")
     target = default_ref.get("target") if default_ref and isinstance(default_ref.get("target"), dict) else None
@@ -349,8 +393,14 @@ def _build_normal_fact(
         if not isinstance(name, str) or name == default_branch:
             continue
         ref_target = ref.get("target") if isinstance(ref.get("target"), dict) else None
+        merged_num, merged_url = _extract_merged_pr(ref_target, trusted_repos)
         extra_branches.append(
-            BranchFact(name=name, committed_at=ref_target.get("committedDate") if ref_target else None)
+            BranchFact(
+                name=name,
+                committed_at=ref_target.get("committedDate") if ref_target else None,
+                merged_pr_number=merged_num,
+                merged_pr_url=merged_url,
+            )
         )
     extra_branches.sort(key=lambda b: b.committed_at or "")
 
@@ -493,12 +543,14 @@ def collect_remote(
     *,
     log: EventLogger | None = None,
     restricted_ids: frozenset[int] = frozenset(),
+    now: datetime | None = None,
 ) -> tuple[list[RepoFact], list[str]]:
     """Collect GitHub repository facts using discovery REST + batched GraphQL.
 
     Restricted, muted, and archived repositories are structurally excluded from
     GraphQL detail queries so only metadata from discovery is retained.
     """
+    current_now = now or now_utc()
     discovered, discovery_gap = _discover_repos(config, runner)
     if discovered is None:
         code = discovery_gap or "remote_discovery_failed"
@@ -522,7 +574,7 @@ def collect_remote(
             facts.append(_metadata_fact(raw, "restricted"))
             counts["restricted"] += 1
             continue
-        if config.matches(config.muted_repos, full_name):
+        if config.matches(config.muted_repos, full_name) or config.is_temporarily_muted(full_name, current_now):
             facts.append(_metadata_fact(raw, "muted"))
             counts["muted"] += 1
             continue

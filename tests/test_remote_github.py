@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from project_hub.models import Config
+from project_hub.models import Config, parse_utc
 from project_hub.remote_github import BATCH_SIZE, MAX_DISCOVERY_PAGES, collect_remote
 
 
@@ -187,6 +187,120 @@ class TestRemoteGitHub(unittest.TestCase):
         self.assertEqual(gaps, [])
         self.assertEqual(graphql_calls, 2)
         self.assertEqual(len(facts), count)
+
+    def test_branch_associated_prs_trust_and_muted_until_ttl(self) -> None:
+        # 1. Trust same-repo & fork-parent merged PRs; ignore third-party fork PRs and missing nodes.
+        def pr_runner(args: list[str]) -> tuple[int, str, str]:
+            if args[1] == "--hostname":
+                return 0, json.dumps([
+                    _raw_repo("example/forked", 1),
+                    _raw_repo("example/plain", 2),
+                ]), ""
+            forked_node = _graphql_node("example/forked")
+            forked_node["isFork"] = True
+            forked_node["parent"] = {"nameWithOwner": "upstream/orig"}
+            forked_node["refs"] = {
+                "totalCount": 4,
+                "nodes": [
+                    {"name": "main", "target": {"committedDate": "2026-12-26T00:00:00Z"}},
+                    {
+                        "name": "feat/upstream-merged",
+                        "target": {
+                            "committedDate": "2026-12-10T00:00:00Z",
+                            "associatedPullRequests": {
+                                "nodes": [
+                                    {
+                                        "number": 99,
+                                        "merged": True,
+                                        "url": "https://github.com/evil/fork/pull/99",
+                                        "repository": {"nameWithOwner": "evil/fork"},
+                                    },
+                                    {
+                                        "number": 48,
+                                        "merged": True,
+                                        "url": "https://github.com/upstream/orig/pull/48",
+                                        "repository": {"nameWithOwner": "upstream/orig"},
+                                    },
+                                ]
+                            },
+                        },
+                    },
+                    {
+                        "name": "feat/untrusted-only",
+                        "target": {
+                            "committedDate": "2026-12-11T00:00:00Z",
+                            "associatedPullRequests": {
+                                "nodes": [
+                                    {
+                                        "number": 7,
+                                        "merged": True,
+                                        "url": "https://github.com/other/repo/pull/7",
+                                        "repository": {"nameWithOwner": "other/repo"},
+                                    }
+                                ]
+                            },
+                        },
+                    },
+                    {
+                        "name": "feat/self-merged",
+                        "target": {
+                            "committedDate": "2026-12-12T00:00:00Z",
+                            "associatedPullRequests": {
+                                "nodes": [
+                                    {
+                                        "number": 12,
+                                        "merged": True,
+                                        "url": "https://github.com/example/forked/pull/12",
+                                        "repository": {"nameWithOwner": "example/forked"},
+                                    }
+                                ]
+                            },
+                        },
+                    },
+                ],
+            }
+            plain_node = _graphql_node("example/plain")
+            return 0, json.dumps({"data": {"r0": forked_node, "r1": plain_node}}), ""
+
+        facts, gaps = collect_remote(Config(), runner=pr_runner)
+        self.assertEqual(gaps, [])
+        by_name = {f.full_name: f for f in facts}
+        branches = {b.name: b for b in by_name["example/forked"].extra_branches}
+        self.assertEqual(branches["feat/upstream-merged"].merged_pr_number, 48)
+        self.assertEqual(
+            branches["feat/upstream-merged"].merged_pr_url,
+            "https://github.com/upstream/orig/pull/48",
+        )
+        self.assertIsNone(branches["feat/untrusted-only"].merged_pr_number)
+        self.assertEqual(branches["feat/self-merged"].merged_pr_number, 12)
+        self.assertIsNone(by_name["example/plain"].extra_branches[0].merged_pr_number)
+
+        # 2. muted_until skips GraphQL while active, resumes after expiry; restricted stays restricted always.
+        seen_queries: list[str] = []
+
+        def mute_runner(args: list[str]) -> tuple[int, str, str]:
+            if args[1] == "--hostname":
+                return 0, json.dumps([
+                    _raw_repo("example/temp", 10),
+                    _raw_repo("example/priv", 11, private=True),
+                ]), ""
+            seen_queries.append(args[3])
+            return 0, json.dumps({"data": {"r0": _graphql_node("example/temp")}}), ""
+
+        cfg = Config(
+            restricted_repos=frozenset({"example/priv"}),
+            muted_until={"example/temp": "2027-01-10T00:00:00Z", "example/priv": "2027-01-10T00:00:00Z"},
+        )
+        active_facts, _ = collect_remote(cfg, runner=mute_runner, now=parse_utc("2026-12-28T00:00:00Z"))
+        self.assertEqual(seen_queries, [])
+        modes_active = {f.full_name: f.mode for f in active_facts}
+        self.assertEqual(modes_active, {"example/temp": "muted", "example/priv": "restricted"})
+
+        expired_facts, _ = collect_remote(cfg, runner=mute_runner, now=parse_utc("2027-01-10T00:00:00Z"))
+        self.assertEqual(len(seen_queries), 1)
+        self.assertNotIn("example/priv", seen_queries[0])
+        modes_expired = {f.full_name: f.mode for f in expired_facts}
+        self.assertEqual(modes_expired, {"example/temp": "normal", "example/priv": "restricted"})
 
 
 if __name__ == "__main__":

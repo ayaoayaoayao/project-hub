@@ -137,6 +137,35 @@ class TestStore(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 store.backup(backup)
 
+    def test_branch_merged_pr_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "hub-home")
+            repo = RepoFact(
+                full_name="example/pub-dated",
+                repo_id=201,
+                is_private=False,
+                is_archived=False,
+                is_fork=False,
+                mode="normal",
+                default_branch="main",
+                extra_branches=(
+                    BranchFact(
+                        name="feat/done",
+                        committed_at="2026-12-10T00:00:00Z",
+                        merged_pr_number=42,
+                        merged_pr_url="https://github.com/example/pub-dated/pull/42",
+                    ),
+                    BranchFact(name="feat/plain", committed_at="2026-12-11T00:00:00Z"),
+                ),
+            )
+            store.save_remote([repo], "2026-12-27T00:00:00Z", 50)
+            loaded, _, _ = store.load_state()
+            by_name = {b.name: b for b in loaded[0].extra_branches}
+            self.assertEqual(by_name["feat/done"].merged_pr_number, 42)
+            self.assertEqual(by_name["feat/done"].merged_pr_url, "https://github.com/example/pub-dated/pull/42")
+            self.assertIsNone(by_name["feat/plain"].merged_pr_number)
+            self.assertIsNone(by_name["feat/plain"].merged_pr_url)
+
 
 if __name__ == "__main__":
     unittest.main()
