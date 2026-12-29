@@ -139,7 +139,7 @@ All commands accept `--config`, `--home`, `--lang {en,zh}`, `--json` (including 
 | `project-hub doctor` | Verify Python, `gh` auth, `git`, config, and SQLite health |
 | `project-hub schema [--command NAME]` | Emit live machine-readable CLI, config, SQLite, and triage contract JSON |
 | `project-hub sync [--no-local]` | Collect remote GitHub and local Git facts into SQLite |
-| `project-hub brief [--sync] [--no-local]` | Print quiet-by-default attention brief (includes `next_actions` in `--json`) |
+| `project-hub brief [--sync] [--no-local] [--level all\|urgent\|quick]` | Print quiet-by-default attention brief (includes `next_actions` in `--json`) |
 | `project-hub snooze <target> --days 7 [--dry-run]` | Temporarily suppress a repo or item until expiry/change |
 | `project-hub mute <target> [--dry-run]` | Mute non-security alerts for a repo or item |
 | `project-hub unmute <target> [--dry-run]` | Remove a stored decision |

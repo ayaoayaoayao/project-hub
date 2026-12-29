@@ -500,6 +500,56 @@ class TestCLI(unittest.TestCase):
             self.assertTrue(all("ts" in ev and "event" in ev for ev in events))
             self.assertNotIn("example/app", err_buf.getvalue())
 
+    def test_brief_level_filter_and_schema_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_repo = root / "repo"
+            fake_repo.mkdir()
+            home = root / "home"
+            cfg_path = root / "config.json"
+
+            # 1. Schema exposes muted_until and --level filter without ID-baseline keys.
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["schema"], gh_runner=_mock_gh, repo_root=fake_repo), 0)
+            schema = json.loads(out.getvalue())
+            self.assertNotIn("export-baseline", schema["commands"])
+            self.assertIn("muted_until", schema["config"]["allowed_keys"])
+            for removed in ("protected_repo_ids", "confirmed_public", "baseline_path"):
+                self.assertNotIn(removed, schema["config"]["allowed_keys"])
+            self.assertEqual(schema["triage"]["brief_level_filters"], ["all", "urgent", "quick"])
+
+            # 2. --level all returns quick items; --level urgent reports quiet with deferred count.
+            cfg_path.write_text(json.dumps({"home": str(home)}), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    main(
+                        ["brief", "--sync", "--no-local", "--config", str(cfg_path), "--json"],
+                        gh_runner=_mock_gh,
+                        repo_root=fake_repo,
+                    ),
+                    0,
+                )
+            all_brief = json.loads(out.getvalue())
+            self.assertEqual(all_brief["level"], "all")
+            self.assertEqual({i["kind"] for i in all_brief["quick"]}, {"public_review", "open_issue"})
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(
+                    main(
+                        ["brief", "--no-local", "--level", "urgent", "--config", str(cfg_path), "--json"],
+                        gh_runner=_mock_gh,
+                        repo_root=fake_repo,
+                    ),
+                    0,
+                )
+            urgent_brief = json.loads(out.getvalue())
+            self.assertEqual(urgent_brief["level"], "urgent")
+            self.assertTrue(urgent_brief["is_quiet"])
+            self.assertEqual(urgent_brief["deferred_quick_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

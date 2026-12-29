@@ -41,6 +41,7 @@ QUICK_KINDS = (
     "local_unpushed_or_dirty",
 )
 DECISION_ACTIONS = ("ack", "confirm-public", "maintenance", "mute", "snooze")
+BRIEF_LEVEL_FILTERS = ("all", "urgent", "quick")
 TRIAGE_GAP_CODES = ("not_synced_yet",)
 
 
@@ -48,6 +49,7 @@ def triage_contract() -> dict[str, object]:
     """Runtime introspection contract for Attention Firewall triage rules."""
     return {
         "levels": list(TRIAGE_LEVELS),
+        "brief_level_filters": list(BRIEF_LEVEL_FILTERS),
         "urgent_kinds": list(URGENT_KINDS),
         "quick_kinds": list(QUICK_KINDS),
         "unmuteable_kinds": ["visibility_drift", "public_review", "past_exposure"],
@@ -250,6 +252,9 @@ def _evaluate_repo(
         )
 
     if repo.mode in {"muted", "archived"}:
+        return urgent, quick, gaps
+
+    if config.is_temporarily_muted(repo.full_name, now):
         return urgent, quick, gaps
 
     if repo.mode == "restricted":
@@ -559,25 +564,95 @@ def _evaluate_repo(
                 continue
             age = _age_days(branch.committed_at, now)
             if age is not None and age >= config.thresholds.branch_stale_days:
-                stale_branches.append((branch.name, int(age)))
+                stale_branches.append((branch.name, int(age), branch.merged_pr_number, branch.merged_pr_url))
         if stale_branches:
             item_key = f"{repo.full_name}#stale_branches"
-            fp = _fingerprint("stale_branches", repo.full_name, tuple(name for name, _ in stale_branches))
+            fp = _fingerprint("stale_branches", repo.full_name, tuple((n, pr) for n, _, pr, _ in stale_branches))
             if not _is_suppressed(item_key, repo.full_name, "stale_branch", fp, decisions, now):
-                if len(stale_branches) == 1:
-                    b_name, b_age = stale_branches[0]
-                    summary = _t(
-                        lang,
-                        f"{short} stale branch {b_name} ({b_age}d idle)",
-                        f"{short} 残留分支 {b_name}（{b_age} 天未动）",
-                    )
+                branches_url = f"{repo.url}/branches" if repo.url else repo.full_name
+                merged_items = [item for item in stale_branches if item[2] is not None and item[3]]
+                merged_count = len(merged_items)
+                total = len(stale_branches)
+                if total == 1:
+                    b_name, b_age, pr_num, pr_url = stale_branches[0]
+                    if pr_num is not None and pr_url:
+                        summary = _t(
+                            lang,
+                            f"{short} stale branch {b_name} ({b_age}d idle, merged in PR #{pr_num})",
+                            f"{short} 残留分支 {b_name}（{b_age} 天未动，已合入 PR #{pr_num}）",
+                        )
+                        recommendation = _t(
+                            lang,
+                            "Safe to delete merged branch on GitHub, or mute this reminder",
+                            "已合入 PR，可直接安全删除，或静音此提醒",
+                        )
+                        evidence = f"{branches_url} · {pr_url}" if repo.url else pr_url
+                        risk = _t(
+                            lang,
+                            "Minimal risk: associated PR is already merged",
+                            "极低风险：关联 PR 已合入",
+                        )
+                    else:
+                        summary = _t(
+                            lang,
+                            f"{short} stale branch {b_name} ({b_age}d idle)",
+                            f"{short} 残留分支 {b_name}（{b_age} 天未动）",
+                        )
+                        recommendation = _t(
+                            lang,
+                            "Delete if no longer needed, or mute this reminder",
+                            "确认无需保留后删除，或静音此提醒",
+                        )
+                        evidence = branches_url
+                        risk = _t(lang, "Low risk: leftover branch hygiene", "低风险：仅残留分支提醒")
                 else:
-                    names = ", ".join(name for name, _ in stale_branches[:3])
-                    summary = _t(
-                        lang,
-                        f"{short} has {len(stale_branches)} stale branches ({names}...)",
-                        f"{short} 有 {len(stale_branches)} 个残留分支（{names} 等）",
-                    )
+                    names = ", ".join(item[0] for item in stale_branches[:3])
+                    evidence = branches_url
+                    if merged_count == total:
+                        summary = _t(
+                            lang,
+                            f"{short} has {total} merged stale branches ({names}...)",
+                            f"{short} 有 {total} 个已合入的残留分支（{names} 等）",
+                        )
+                        recommendation = _t(
+                            lang,
+                            "All stale branches have merged PRs and are safe to delete, or mute",
+                            "以上残留分支均已合入，可直接安全删除，或静音此提醒",
+                        )
+                        risk = _t(
+                            lang,
+                            "Minimal risk: all associated PRs are already merged",
+                            "极低风险：关联 PR 均已合入",
+                        )
+                    elif merged_count > 0:
+                        unmerged = total - merged_count
+                        summary = _t(
+                            lang,
+                            f"{short} has {total} stale branches ({merged_count} merged, {unmerged} unmerged: {names}...)",
+                            f"{short} 有 {total} 个残留分支（{merged_count} 个已合入，{unmerged} 个未合入：{names} 等）",
+                        )
+                        recommendation = _t(
+                            lang,
+                            "Delete merged branches first; inspect unmerged ones before deleting",
+                            "先删已合入分支，其余分支确认无需保留后再删",
+                        )
+                        risk = _t(
+                            lang,
+                            "Low risk: unmerged branches may hold unmerged commits",
+                            "低风险：未合入分支可能含未合并提交",
+                        )
+                    else:
+                        summary = _t(
+                            lang,
+                            f"{short} has {total} stale branches ({names}...)",
+                            f"{short} 有 {total} 个残留分支（{names} 等）",
+                        )
+                        recommendation = _t(
+                            lang,
+                            "Delete if no longer needed, or mute this reminder",
+                            "确认无需保留后删除，或静音此提醒",
+                        )
+                        risk = _t(lang, "Low risk: leftover branch hygiene", "低风险：仅残留分支提醒")
                 quick.append(
                     AttentionItem(
                         level="quick",
@@ -585,13 +660,9 @@ def _evaluate_repo(
                         repo=repo.full_name,
                         kind="stale_branch",
                         summary=summary,
-                        recommendation=_t(
-                            lang,
-                            "Delete if no longer needed, or mute this reminder",
-                            "确认无需保留后删除，或静音此提醒",
-                        ),
-                        evidence=f"{repo.url}/branches" if repo.url else repo.full_name,
-                        risk=_t(lang, "Low risk: leftover branch hygiene", "低风险：仅残留分支提醒"),
+                        recommendation=recommendation,
+                        evidence=evidence,
+                        risk=risk,
                         fingerprint=fp,
                         next_actions=(f"project-hub mute {item_key} --reason keep-branch",),
                     )
@@ -619,7 +690,7 @@ def _evaluate_repo(
                                 "Mark as maintenance (decide --action maintenance) or archive on GitHub",
                                 "标记为维护期（decide --action maintenance）或归档",
                             ),
-                            evidence=repo.url or repo.full_name,
+                            evidence=f"{repo.url}/settings" if repo.url else repo.full_name,
                             risk=_t(lang, "Low risk: inactive repository", "低风险：无活跃待办"),
                             fingerprint=fp,
                             next_actions=(
@@ -720,7 +791,10 @@ def evaluate(
     extra_gaps: list[str] | None = None,
     has_synced: bool = True,
     lang: str | None = None,
+    level: str = "all",
 ) -> Brief:
+    if level not in BRIEF_LEVEL_FILTERS:
+        raise ValueError(f"level must be one of: {', '.join(BRIEF_LEVEL_FILTERS)}")
     effective_lang = lang or config.lang
     urgent: list[AttentionItem] = []
     quick: list[AttentionItem] = []
@@ -744,6 +818,15 @@ def evaluate(
             if repo.mode == "restricted":
                 restricted_quiet_count += 1
 
+    deferred_quick_count = 0
+    deferred_urgent_count = 0
+    if level == "urgent":
+        deferred_quick_count = len(quick)
+        quick = []
+    elif level == "quick":
+        deferred_urgent_count = len(urgent)
+        urgent = []
+
     return Brief(
         generated_at=format_utc(now),
         total_repos=len(repos),
@@ -752,11 +835,41 @@ def evaluate(
         silent_repos=tuple(silent_repos),
         restricted_quiet_count=restricted_quiet_count,
         gaps=tuple(gaps),
+        deferred_quick_count=deferred_quick_count,
+        deferred_urgent_count=deferred_urgent_count,
     )
 
 
+def _deferred_note(brief: Brief, lang: str) -> str | None:
+    parts: list[str] = []
+    if brief.deferred_quick_count > 0:
+        parts.append(
+            _t(
+                lang,
+                f"{brief.deferred_quick_count} quick item(s) deferred",
+                f"已延后 {brief.deferred_quick_count} 项快捷待办",
+            )
+        )
+    if brief.deferred_urgent_count > 0:
+        parts.append(
+            _t(
+                lang,
+                f"{brief.deferred_urgent_count} urgent item(s) hidden by --level quick",
+                f"已按 --level quick 隐藏 {brief.deferred_urgent_count} 项紧急待办",
+            )
+        )
+    return _t(lang, "; ", "；").join(parts) if parts else None
+
+
 def format_brief_text(brief: Brief, *, lang: str = "en") -> str:
+    deferred = _deferred_note(brief, lang)
     if brief.is_quiet:
+        if deferred:
+            return _t(
+                lang,
+                f"Filtered view is quiet across {brief.total_repos} repositories ({deferred}).",
+                f"当前筛选下全部 {brief.total_repos} 个项目无待处理项（{deferred}）。",
+            )
         return _t(
             lang,
             f"All {brief.total_repos} repositories are quiet. Nothing needs your attention.",
@@ -837,6 +950,8 @@ def format_brief_text(brief: Brief, *, lang: str = "en") -> str:
                 parts.append(f"{brief.restricted_quiet_count} restricted private repo(s) metadata-only & clean")
             detail = " + ".join(parts) if parts else str(len(brief.silent_repos))
             lines.extend(["", f"Quiet ({len(brief.silent_repos)}): {detail}"])
+    if deferred:
+        lines.append(f"\n{_t(lang, f'Note: {deferred}.', f'说明：{deferred}。')}")
     return "\n".join(lines)
 
 

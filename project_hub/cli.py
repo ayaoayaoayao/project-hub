@@ -32,7 +32,14 @@ from project_hub.models import (
 )
 from project_hub.remote_github import REMOTE_GAP_CODES, check_gh_status, collect_public_events, collect_remote, run_gh
 from project_hub.store import Store, storage_contract
-from project_hub.triage import DECISION_ACTIONS, brief_to_dict, evaluate, format_brief_text, triage_contract
+from project_hub.triage import (
+    BRIEF_LEVEL_FILTERS,
+    DECISION_ACTIONS,
+    brief_to_dict,
+    evaluate,
+    format_brief_text,
+    triage_contract,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EventLogger = Callable[[dict[str, Any]], None]
@@ -134,6 +141,12 @@ def _build_parser() -> tuple[_StructuredArgumentParser, dict[str, tuple[str, _St
     brief_cmd = _add("brief", "render quiet-by-default attention brief")
     brief_cmd.add_argument("--sync", action="store_true", help="sync before evaluating brief")
     brief_cmd.add_argument("--no-local", action="store_true", help="exclude local observations and skip local scanning")
+    brief_cmd.add_argument(
+        "--level",
+        choices=BRIEF_LEVEL_FILTERS,
+        default="all",
+        help="filter displayed items (default: all)",
+    )
 
     snooze_cmd = _add("snooze", "temporarily suppress a repo or item")
     snooze_cmd.add_argument("target", help="repo name or item key")
@@ -305,7 +318,11 @@ def _run_sync(
     stamp = format_utc(now)
     t0 = time.monotonic()
     repos, global_gaps = collect_remote(
-        config, runner=gh_runner, log=log, restricted_ids=store.protected_ids(restricted_only=True)
+        config,
+        runner=gh_runner,
+        log=log,
+        restricted_ids=store.protected_ids(restricted_only=True),
+        now=now,
     )
     publications, event_gaps = collect_public_events(repos, runner=gh_runner)
     remote_ms = int((time.monotonic() - t0) * 1000)
@@ -723,6 +740,7 @@ def main(
                 extra_gaps=global_gaps,
                 has_synced=store.has_remote_sync(),
                 lang=lang,
+                level=args.level,
             )
             if log:
                 log({
@@ -732,10 +750,12 @@ def main(
                     "quick": len(brief.quick),
                     "silent": len(brief.silent_repos),
                     "gaps": len(brief.gaps),
+                    "level": args.level,
                 })
             payload = brief_to_dict(brief)
             payload["source"] = "live" if args.sync else "cache"
             payload["local_checkouts"] = len(locals_map)
+            payload["level"] = args.level
             _emit(payload, format_brief_text(brief, lang=lang), args.json)
             return 2 if brief.gaps else 0
 

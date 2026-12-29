@@ -18,6 +18,9 @@
   "muted_repos": [
     "example/old-sandbox"
   ],
+  "muted_until": {
+    "example/old-sandbox": "2027-01-15T00:00:00Z"
+  },
   "repo_overrides": {
     "example/core-app": {
       "local_path": "~/Developer/core-app",

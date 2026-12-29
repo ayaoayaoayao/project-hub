@@ -120,6 +120,92 @@ class TestTriage(unittest.TestCase):
         changed = _repo("example/ci", ci_state="FAILURE", head_sha="bbb")
         self.assertEqual(len(evaluate([changed], {}, acked, Config(), NOW).urgent), 1)
 
+    def test_stale_branch_merged_verdicts_and_inactive_settings_link(self) -> None:
+        merged_single = _repo(
+            "example/one",
+            extra_branches=(
+                BranchFact(
+                    "feat/done",
+                    "2026-12-01T00:00:00Z",
+                    merged_pr_number=42,
+                    merged_pr_url="https://github.com/example/one/pull/42",
+                ),
+            ),
+        )
+        b_zh = evaluate([merged_single], {}, {}, Config(), NOW, lang="zh")
+        self.assertIn("已合入 PR #42", b_zh.quick[0].summary)
+        self.assertIn("https://github.com/example/one/branches", b_zh.quick[0].evidence)
+        self.assertIn("https://github.com/example/one/pull/42", b_zh.quick[0].evidence)
+        b_en = evaluate([merged_single], {}, {}, Config(), NOW, lang="en")
+        self.assertIn("merged in PR #42", b_en.quick[0].summary)
+
+        all_merged = _repo(
+            "example/all",
+            extra_branches=(
+                BranchFact("a", "2026-12-01T00:00:00Z", 1, "https://github.com/example/all/pull/1"),
+                BranchFact("b", "2026-12-02T00:00:00Z", 2, "https://github.com/example/all/pull/2"),
+            ),
+        )
+        self.assertIn("2 个已合入", evaluate([all_merged], {}, {}, Config(), NOW, lang="zh").quick[0].summary)
+        self.assertIn("2 merged stale branches", evaluate([all_merged], {}, {}, Config(), NOW, lang="en").quick[0].summary)
+
+        mixed = _repo(
+            "example/mixed",
+            extra_branches=(
+                BranchFact("a", "2026-12-01T00:00:00Z", 1, "https://github.com/example/mixed/pull/1"),
+                BranchFact("b", "2026-12-02T00:00:00Z"),
+            ),
+        )
+        self.assertIn("1 个已合入，1 个未合入", evaluate([mixed], {}, {}, Config(), NOW, lang="zh").quick[0].summary)
+        self.assertIn("1 merged, 1 unmerged", evaluate([mixed], {}, {}, Config(), NOW, lang="en").quick[0].summary)
+
+        unmerged = _repo("example/raw", extra_branches=(BranchFact("old", "2026-12-01T00:00:00Z"),))
+        raw_item = evaluate([unmerged], {}, {}, Config(), NOW, lang="zh").quick[0]
+        self.assertNotIn("已合入", raw_item.summary)
+        self.assertEqual(raw_item.evidence, "https://github.com/example/raw/branches")
+
+        inactive = _repo("example/idle", pushed_at="2026-10-01T00:00:00Z")
+        self.assertEqual(
+            evaluate([inactive], {}, {}, Config(), NOW).quick[0].evidence,
+            "https://github.com/example/idle/settings",
+        )
+
+    def test_muted_until_and_level_filtering(self) -> None:
+        cfg_active = Config(
+            restricted_repos=frozenset({"example/priv"}),
+            muted_until={"example/priv": "2027-01-10T00:00:00Z"},
+        )
+        cfg_expired = Config(
+            restricted_repos=frozenset({"example/priv"}),
+            muted_until={"example/priv": "2026-12-20T00:00:00Z"},
+        )
+        priv_open = _repo("example/priv", is_private=True, mode="restricted", open_issues_count=2)
+        self.assertTrue(evaluate([priv_open], {}, {}, cfg_active, NOW).is_quiet)
+        self.assertEqual([i.kind for i in evaluate([priv_open], {}, {}, cfg_expired, NOW).urgent], ["restricted_attention"])
+
+        # Never suppresses visibility_drift even while muted_until is active.
+        priv_leaked = _repo("example/priv", is_private=False, mode="restricted", open_issues_count=2)
+        self.assertEqual([i.kind for i in evaluate([priv_leaked], {}, {}, cfg_active, NOW).urgent], ["visibility_drift"])
+
+        # Level filter defers quick items and keeps gaps visible.
+        quick_only = _repo("example/q", extra_branches=(BranchFact("old", "2026-12-01T00:00:00Z"),))
+        urgent_only = evaluate([quick_only], {}, {}, Config(), NOW, level="urgent")
+        self.assertTrue(urgent_only.is_quiet)
+        self.assertEqual(urgent_only.deferred_quick_count, 1)
+        self.assertIn("已延后 1 项快捷待办", format_brief_text(urgent_only, lang="zh"))
+        self.assertIn("1 quick item(s) deferred", format_brief_text(urgent_only, lang="en"))
+
+        with_gap = evaluate([quick_only], {}, {}, Config(), NOW, extra_gaps=["discovery_truncated"], level="urgent")
+        self.assertFalse(with_gap.is_quiet)
+        self.assertEqual(with_gap.gaps, ("discovery_truncated",))
+        self.assertEqual(with_gap.deferred_quick_count, 1)
+
+        quick_view = evaluate([priv_leaked, quick_only], {}, {}, cfg_active, NOW, level="quick")
+        self.assertEqual(quick_view.urgent, ())
+        self.assertEqual(quick_view.deferred_urgent_count, 1)
+        self.assertEqual(len(quick_view.quick), 1)
+        self.assertIn("隐藏 1 项紧急待办", format_brief_text(quick_view, lang="zh"))
+
 
 if __name__ == "__main__":
     unittest.main()

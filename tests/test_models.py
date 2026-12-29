@@ -129,6 +129,26 @@ class TestModels(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_target_key(bad_target)
 
+    def test_muted_until_validation(self) -> None:
+        now = parse_utc("2026-12-28T00:00:00Z")
+        cfg = Config(muted_until={"Example/Sandbox": "2027-01-10T00:00:00+00:00"})
+        self.assertTrue(cfg.is_temporarily_muted("example/sandbox", now))
+        self.assertFalse(cfg.is_temporarily_muted("example/sandbox", parse_utc("2027-01-10T00:00:00Z")))
+        self.assertEqual(cfg.muted_until, {"example/sandbox": "2027-01-10T00:00:00Z"})
+
+        with self.assertRaises(ValueError):
+            Config(muted_until={"example/a": "2027-01-10T00:00:00"})  # naive timestamp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "config.json"
+            cfg_file.write_text(json.dumps({"muted_until": {"Example/Temp": "2027-01-12T00:00:00Z"}}), encoding="utf-8")
+            loaded_cfg = load_config(cfg_file)
+            self.assertEqual(loaded_cfg.muted_until, {"example/temp": "2027-01-12T00:00:00Z"})
+
+            cfg_file.write_text(json.dumps({"muted_until": {"example/temp": "not-a-date"}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(cfg_file)
+
 
 if __name__ == "__main__":
     unittest.main()

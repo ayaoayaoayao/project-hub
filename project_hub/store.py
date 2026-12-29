@@ -380,10 +380,14 @@ class Store:
                 ((r.full_name, r.repo_id) for r in repos),
             )
             for repo in repos:
-                branches_payload = json.dumps(
-                    [{"name": b.name, "committed_at": b.committed_at} for b in repo.extra_branches],
-                    separators=(",", ":"),
-                )
+                branch_rows = []
+                for branch in repo.extra_branches:
+                    entry: dict[str, Any] = {"name": branch.name, "committed_at": branch.committed_at}
+                    if branch.merged_pr_number is not None and branch.merged_pr_url is not None:
+                        entry["merged_pr_number"] = branch.merged_pr_number
+                        entry["merged_pr_url"] = branch.merged_pr_url
+                    branch_rows.append(entry)
+                branches_payload = json.dumps(branch_rows, separators=(",", ":"))
                 conn.execute(
                     """
                     INSERT INTO repos (
@@ -637,7 +641,13 @@ class Store:
                     continue
                 raw_branches = json.loads(row["extra_branches_json"])
                 branches = tuple(
-                    BranchFact(name=b["name"], committed_at=b.get("committed_at")) for b in raw_branches
+                    BranchFact(
+                        name=b["name"],
+                        committed_at=b.get("committed_at"),
+                        merged_pr_number=b.get("merged_pr_number"),
+                        merged_pr_url=b.get("merged_pr_url"),
+                    )
+                    for b in raw_branches
                 )
                 repos.append(
                     RepoFact(

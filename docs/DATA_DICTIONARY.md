@@ -16,6 +16,7 @@ Auto-discovered in order: `--config` → `$PROJECT_HUB_CONFIG` → `~/.config/pr
 | `restricted_repos` | `string[]` | `[]` | Metadata-only repos structurally excluded from GraphQL detail queries; automatically added to `expected_private` |
 | `expected_private` | `string[]` | `[]` | Repos that raise an **unmuteable** `visibility_drift` alert if public |
 | `muted_repos` | `string[]` | `[]` | Repos excluded from GraphQL detail queries and silenced (except `visibility_drift`, `past_exposure` and `public_review`) |
+| `muted_until` | `object` | `{}` | Map `<repo>` → UTC ISO-8601 expiry; temporarily mutes non-security alerts until expiry |
 | `repo_overrides` | `object` | `{}` | Map `<repo>` → `{ "local_path"?: string, "pr_stale_days"?: int >= 0 }` |
 | `thresholds.pr_stale_days` | `int >= 0` | `3` | Days before a non-draft PR becomes `urgent` (drafts: `2x` → `quick`) |
 | `thresholds.issue_stale_days` | `int >= 0` | `14` | Days before an open issue is labeled idle |
@@ -57,7 +58,7 @@ Header guards: `PRAGMA application_id = 0x50485632` (`PHV2`), `PRAGMA user_versi
 | `default_branch`, `head_sha`, `ci_state` | `TEXT \| NULL` | `ci_state`: `SUCCESS` / `FAILURE` / `ERROR` / `TIMED_OUT` / `PENDING` / `NULL` |
 | `pushed_at`, `updated_at`, `last_synced_at` | `TEXT` | UTC ISO-8601 timestamps |
 | `open_issues_count` | `INTEGER` | Open issue count (metadata-only count for `restricted` repos) |
-| `extra_branches_json` | `TEXT` | JSON array of `{"name", "committed_at"}` excluding default branch |
+| `extra_branches_json` | `TEXT` | JSON array of `{"name", "committed_at", "merged_pr_number"?, "merged_pr_url"?}` excluding default branch |
 | `latest_release`, `url`, `sync_gap` | `TEXT \| NULL` | Release tag, HTML URL, or per-repo gap code |
 
 ### `work_items`
@@ -100,7 +101,7 @@ SQLite columns: `target_key` (PK), `action`, `reason`, `snooze_until`, `fingerpr
 - **Safe local mutations (`--dry-run` & target hardening)**: all six local mutating commands (`init`, `snooze`, `mute`, `unmute`, `decide`, `backup`) accept `--dry-run` to validate inputs and paths with zero disk or SQLite writes. Target keys reject control characters, whitespace, `..`, and query/shell metacharacters (`?`, `%`, `&`, `;`, `\`).
 - **Coverage `gap` codes**: `not_synced_yet`, `gh_not_installed`, `gh_not_authenticated`, `remote_discovery_failed`, `discovery_truncated`, `protected_repo_missing`, `public_events_unavailable`, `public_events_truncated`, `graphql_batch_failed`, `remote_detail_unavailable`, `prs_truncated`, `issues_truncated`, `branches_truncated`, `origin_mismatch`, `local_unavailable`, `ahead_unavailable`.
 - **CLI `--json` shapes**:
-  - `brief --json`: `{generated_at, source, local_checkouts, total_repos, is_quiet, urgent[], quick[], silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`)
+  - `brief --json`: `{generated_at, source, level, local_checkouts, total_repos, is_quiet, urgent[], quick[], deferred_quick_count, deferred_urgent_count, silent_repos[], restricted_quiet_count, gaps[], next_actions[]}` (each item in `urgent[]`/`quick[]` also includes `next_actions[]`; `--level` accepts `all`, `urgent`, or `quick`)
   - `sync --json`: `{synced_at, repos, locals, gaps[]}`
   - `stats --json`: `{window_days, since, runs_count, active_repos[], open_items_count, closed_items_count, recurring_ci_failures[], longest_open_items[], inactive_repos[], unpushed_locals[]}`
   - `decisions --json`: array of `{target_key, action, reason, snooze_until, fingerprint, created_at}`
